@@ -2,44 +2,11 @@
 
 > This file tracks active work threads. Agents must read this at session start and update it during and at the end of each session.
 
-**Last updated:** 2026-11-28T18:03:11Z
+**Last updated:** 2026-11-04T20:55:00Z
 
 ---
 
 ## Active Threads
-
-### THREAD-016 — OpenCode V2 plugin migration for ASFDK deploy/watch
-| Field | Value |
-|---|---|
-| **Thread ID** | THREAD-016 |
-| **Status** | 🟢 Implemented and verified locally — PR pending |
-| **Started** | 2026-11-25 |
-| **Last updated** | 2026-11-28T14:14:46Z |
-| **Owner** | HungerG (investigation); Joshua W. Dorsey, Sr. (approval) |
-| **Branch** | `fix/opencode-v2-plugin-migration` |
-| **Task** | Fix OpenCode server plugin failures `err_eed431b3` and `err_84fccabf` by migrating the canonical ASFDK plugins and installer to the OpenCode V2 contract. |
-| **Scope** | `opencode-plugin/`, `kilo-plugin/`, `scripts/install.mjs`, `INSTALL.md`, focused tests, global OpenCode reinstall, and runtime verification |
-| **Root cause** | OpenCode server V2 (`2.1.3`) requires a default object with `id` and `setup`/`effect`; canonical and installed plugins exported V1 async functions using `@opencode-ai/plugin` 1.18.31. Both matching log references recorded `SchemaError(Expected object at ["default"])`. The installer also wrote legacy singular `plugin` file entries and the V1 dependency contract. |
-| **Implementation** | Canonical plugins now use `@opencode/plugin` 2.1.3 with `Plugin.define`, `ctx.session.hook("prompt")`, `ctx.tool.hook("execute.after")`, and setup cleanup. Kilo mirrors, docs, and installer dependency/config migration were updated; fixture tests cover tuples, options, timeouts, and collisions. |
-| **Verification** | Global reinstall completed; config decodes against the 2.1.3 schema; service restarted; `/api/plugin` reports `asfdk-deploy` and `a2a-task-watch` active; `asfdk-governance` MCP is connected with 10 tools; global plugin setup smoke test registered both hooks. |
-| **Blockers** | Full repository validation remains partially environmental: missing `@cloudflare/workers-types`, ASFDK lockfile drift, missing Pi `typebox`, and an existing Windows path assertion. PATH `opencode` is also an invalid postinstall binary; use the running binary at `C:\Users\joshd\Downloads\opencode-windows-x64\opencode.exe`. Unrelated `vercel-plugin` remains V1 and failed. |
-| **Next action** | Review the diff, commit with the required agent format, and open a PR from `fix/opencode-v2-plugin-migration`. Handle the unrelated Vercel plugin and PATH CLI repair separately. |
-
-### THREAD-017 — Update Cloudflare governance Worker to ORG-DEV-OTOI-1.0.4
-| Field | Value |
-|---|---|
-| **Thread ID** | THREAD-017 |
-| **Status** | 🟢 Complete — remote Worker verified on ORG-DEV-OTOI-1.0.4 |
-| **Started** | 2026-11-28 |
-| **Last updated** | 2026-11-28T18:03:11Z |
-| **Owner** | HungerG (execution); Joshua W. Dorsey, Sr. (approval) |
-| **Branch** | Operational KV update; no source branch change |
-| **Task** | Update the Cloudflare `asfdk-governance-agent` Worker's GOVERNANCE KV OTOI metadata from ORG-DEV-OTOI-1.0.2 to the latest ORG-DEV-OTOI-1.0.4. |
-| **Scope** | Remote GOVERNANCE KV `otoi` key, current production version reload, and remote MCP status verification |
-| **Root cause** | The Worker reads OTOI from KV and memoizes the harness; remote KV still referenced the older 1.0.2 document and stale hash. |
-| **Verification** | Remote KV readback shows ORG-DEV-OTOI-1.0.4, repo `NeuroLift-Technologies/asfdk-harness`, and SHA-256 `fcda316e…ed095b`. Current production version `0c3326ea-174b-4349-9bf2-a3ba05aed073` was redeployed at 100% to reload the memoized harness. Remote MCP status is healthy and reports `devOtoiDocumentId: ORG-DEV-OTOI-1.0.4`. |
-| **Blockers** | None for the Cloudflare update. User explicitly approved the production governance update. Current mixed working-tree changes were not deployed. |
-| **Next action** | Separately correct the local `.otoi` SHA-256 reference, which still contains the older hash despite labeling the document 1.0.4; this requires explicit approval under the repository guardrail. |
 
 ### THREAD-015 — Harden policy.ts guardrail gaps; read protocol files once; redact protocol paths
 | Field | Value |
@@ -78,10 +45,10 @@
 | **Owner** | opencode-big-pickle |
 | **Branch** | `feat/universal-installer` |
 | **Task** | Make ASFDK installable into any agent runtime with one command; ship the corrected opencode/kilo plugins (SDK >= 1.18 API). |
-| **Scope** | `scripts/install.mjs`, `scripts/services.mjs`, `INSTALL.md`, `opencode-plugin/`, `kilo-plugin/`, `package.json`, `.gitignore`, `docs/agent-log/`, this file |
-| **Blockers** | None. Other-runtime (kilo/hermes/openclaw/zed/pi) adapters are best-effort — their config formats aren't fully specified in-repo; opencode is the only locally verifiable runtime. Three pre-existing unit-test failures remain environmental (asfdk lockfile drift, typebox layout mismatch in pi-coding-agent, Windows path separator in `tools.test.ts`). |
-| **Related PR** | [#38](https://github.com/NeuroLift-Technologies/asfdk-harness/pull/38) (`feat/universal-installer`) |
-| **Notes** | Installer: no external deps, Node 20+, cross-platform; opencode/kilo automated (config-dir deps, plugin copy, MCP `asfdk-governance` stdio → `dist/mcp-server.js`, config backup + merge, raw `initialize` verification); hermes/openclaw/zed/pi print documented commands. **2026-11-22 PR #38 review fixes:** merged PR head into latest `origin/main` on `fix/pr-38-review-comments` (conflicts resolved in favor of main's newer A2A/hardening code). `services.mjs` now keeps preview read-only, invokes `sc.exe` via argv arrays (CodeQL indirect-command-line fix), requires elevation for apply/remove, reconfigures existing services via `sc config` with locale-independent existence checks, reports start failures, and only deletes launchers after a successful `sc delete`. `install.mjs` rejects unknown flags, validates `--tools-gate`, verifies gate-appropriate tool sets (7/10), handles child stdin/exit errors, stops copying/registering the plugin barrel `index.ts` (and removes legacy copies), and uses `pi install <repo>`. A2A task-watch plugins (opencode + Kilo mirror) normalize hub URLs to `/a2a/register` and accept both bare task arrays and `{ tasks: [] }`. Added `services:*` scripts and npm `files` entries; documented Windows services and gate-aware verification. Verified with `node --check`, `npm run check`, `npm run services:preview`, installer smoke tests, and gate-aware MCP initialize (7/10 tools). Handoff: `docs/agent-log/handoffs/2026-11-22-opencode-big-pickle-pr38-review-fixes.json`. |
+| **Scope** | `scripts/install.mjs` (new), `INSTALL.md` (new), `opencode-plugin/` (new canonical plugin sources: `asfdk-deploy.ts`, `a2a-task-watch.ts`, `index.ts`, `package.json`, `README.md`), `kilo-plugin/` (mirror — `asfdk-deploy.ts` `chat.message` → `output.parts` fix, `index.ts` mirror, `README.md`), `package.json` (`install:runtimes` script), `docs/agent-log/`, this file |
+| **Blockers** | None. Other-runtime (kilo/hermes/openclaw/zed/pi) adapters are best-effort — their config formats aren't fully specified in-repo; opencode is the only locally verifiable runtime. |
+| **Related PR** | TBD from `feat/universal-installer` |
+| **Notes** | Installer: no external deps, Node 20+, cross-platform; opencode/kilo fully automated (config-dir deps via npm, plugin file copy, MCP `asfdk-governance` local stdio → `dist/mcp-server.js`, timeout 180000, env TOI/OTOI paths, config backup + merge, raw `initialize` handshake verification); hermes/openclaw/zed/pi print documented commands when CLIs absent. Plugin refresh: canonical sources now live in `opencode-plugin/`, `kilo-plugin/` mirrors them (manual-sync policy, READMEs added). Includes hard-won opencode lessons (timeouts, Defender exclusions, LSP trim, no-esbuild-zod-v4, output.parts) in INSTALL.md Troubleshooting. Prior MCP connection work (asfdk-governance live in opencode) completed in an earlier session. |
 
 ### THREAD-012 — Package ASFDK Harness as a Zed Dev Extension
 | Field | Value |
@@ -196,6 +163,85 @@
 | **Blockers** | None. Vibe fixed the MCP `structuredContent` bug in-tree (uncommitted); a functional `mcp-server.ts` test can be added once that fix lands on `main`. |
 | **Related PR** | #1 — merged to `main` (`822582b`) |
 | **Notes** | Confirmed Pi v0.80.2 loads the integrated extension with zero errors (5 ASFDK tools) and the ASFDK foundation runs (TOI/OTOI, Sleepwalker, RRT all active). Verified **and guarded** the asfdk npm wiring (asfdk@0.2.0 + 4 pillars resolve from registry.npmjs.org with integrity, not a local link) via `test/asfdk-wiring.test.ts`. Added a hermetic, zero-dependency test suite (`node:test` + `tsx`) — now **27 tests**, wired into `npm test` (= check + units), mutation-verified non-vacuous; gitignored the runtime `.swp_storage/`. Ran a read-only adversarial review of the four-agent merge: **21/21 findings confirmed**. Routed: **CRITICAL** — `src/mcp-server.ts` declares `outputSchema` but returns `{content, details}` with no `structuredContent`, so under `@modelcontextprotocol/sdk@1.29.0` **every MCP tool call fails output validation** (→ THREAD-002 / Vibe). MEDIUM — `protocols.ts readOptionalFile` can crash `before_agent_start` (→ THREAD-003 / Codex); `index.ts` governance is silently fail-open (→ Joshua). Escalated to Joshua: the `bash` sensitive-path policy bypass is a real safety hole (threshold change held pending his decision). Full detail: `docs/agent-log/handoffs/2026-06-25-claude-code-harness-hardening.json`. Did not modify other agents' threads or source. **Continuation (2026-06-25T15:46:28-04:00):** PR #1 merged to `main`; brought my own agent-log docs into ISO 8601 timestamp compliance per the new standard; opened the canonical timestamp standard as `.github-private` PR #166. Merged `main` still ships the MCP bug (Vibe's fix is in-tree, uncommitted, pending a round-2 PR); also corrected a malformed `Last updated` timestamp. |
+
+---
+
+### THREAD-010 — A2A Infrastructure: Discovery Hub + Translation Proxy + Message Routing
+| Field | Value |
+|---|---|
+| **Thread ID** | THREAD-010 |
+| **Status** | 🟢 Complete |
+| **Started** | 2026-08-17 |
+| **Owner** | AI CTO Agent |
+| **Branch** | `main` |
+| **Task** | Build A2A discovery hub, A2A-to-OpenCode translation proxy, message routing, and systemd services to enable governed agent-to-agent delegation. |
+| **Scope** | `src/discovery-hub.ts`, `src/a2a-proxy.ts`, `src/mcp-server.ts`, `package.json`, systemd services |
+| **Blockers** | None. |
+| **Related PR** | TBD |
+| **Notes** | **Complete A2A infrastructure operational.** (1) Discovery hub at port 3001 with REST API + MCP tools for agent registration/discovery. (2) A2A-to-OpenCode proxy at port 4097 with inbound endpoint for receiving routed messages. (3) Message routing via `POST /a2a/message` on hub — forwards messages to target agent's registered URL. (4) Three systemd user services. **Key discovery**: OpenCode's HTTP API doesn't trigger agent processing — must use `opencode run --attach --agent <name>` via stdin. **End-to-end flow verified**: Agent → Hub (`POST /a2a/message`) → Proxy (`/a2a/inbound`) → OpenCode (build agent) → Task completed. Session `ses_fee1bdca8ffe` created with tokens consumed (49 input, 4 output, 135 reasoning). |
+
+---
+
+## Resolved Threads
+
+### THREAD-009 — ASFDK provenance defense: channel classification (C5 harness wiring)
+| Field | Value |
+|---|---|
+| **Thread ID** | THREAD-009 |
+| **Status** | 🟢 Complete |
+| **Started** | 2026-08-04 |
+| **Owner** | OpenCode CTO Orchestrator (background lane) |
+| **Branch** | `nlt/asfdk-harness-provenance-defense` — merged to `main` (`e3bc1b6`, 2026-08-04T11:29:57Z) |
+| **Task** | Implement plan `asfdk-provenance-defense` C5 (tasks 9-11): seam-assign channel provenance at the harness control-plane boundary — typed boundaries replacing `any`, channel pass-through (absent → `unknown`), mode-string normalization/fail-loud (T16), D4-restricted tool schemas (MCP/Pi/HTTP seams reject `user_input`), `index.ts` system/user_input tags — plus mandatory tests/build (`npm run check` / `npm run build` / `npm test`). |
+| **Scope** | `src/harness.ts`, `src/mcp-server.ts`, `src/index.ts`, `src/tools.ts`, `test/harness.test.ts`, `test/tools.test.ts`, `test/asfdk-wiring.test.ts`, this file (append) |
+| **Overlap scan (per plan §Current evidence)** | THREAD-001 (bootstrap — `src/` broad), THREAD-002 (MCP server — `src/mcp-server.ts`), THREAD-003 (interop protocols — `src/harness.ts`, `src/tools.ts`, `src/index.ts`) all scope C5 files. CROSS-REFERENCE: this thread's C5 edits are additive (optional `channel` params, legacy mode aliases, D4 validation on the `asfdk_assess_text`/`asfdk_process_interaction` schemas) and do NOT change the MCP tool set, protocol/A2A surfaces, or governance behavior. MCP ownership (THREAD-002) and protocol registry (THREAD-003) remain with those threads. THREAD-007 (control-plane reframe) unaffected. |
+| **Blockers** | None. Required `@neurolift-technologies/asfdk` 0.2.2 local tarball install (unpublished window, D8) — completed with step-12 sign-off. |
+| **Related PR** | #20 — merged to `main` (`e3bc1b6`) |
+| **Notes** | Completed plan tasks 9-16: 67/67 `npm test` green, `npm run check` + `npm run build` clean; `asfdk-wiring.test.ts` amended (file:-resolved asfdk allowed, version ≥ 0.2.2 asserted, dated TODO restore registry assertion on publish); D8 dependency bump ^0.2.2; installed 0.2.2 `--no-save` into harness node_modules (verified real dir, NOT symlink); post-restart control plane verified live (`foundation-ready` + `message-assessment channel=model_output`, log run 4520e8d3; `asfdk_status`/`asfdk_health_check` healthy — TOI/OTOI + Sleepwalker + RRT active). Escalate-list untouched: `governance/*`, `authority/verify.ts`, `policy.ts`, `ASFDK_TOOL_SKILLS`, `src/cli.ts`. **PR #20 merged** at `e3bc1b6` (2026-08-04T11:29:57Z). asfdk PR #24 merged at `a5cc746` (2026-08-04T11:28:47Z) — prerequisite landed first. Merge order satisfied. |
+
+### THREAD-008 — PR #8 review fixes and conflict resolution
+| Field | Value |
+|---|---|
+| **Thread ID** | THREAD-008 |
+| **Status** | 🟢 Complete |
+| **Started** | 2026-06-28 |
+| **Owner** | Codex |
+| **Branch** | `codex/fix-governance-tool-gating` |
+| **Task** | Address PR #8 review comments, resolve the merge conflict with `origin/main`, and keep checks green. |
+| **Scope** | `src/server.ts`, `src/mcp-http-server.ts`, `src/tools.ts`, `src/protocols.ts`, `src/harness.ts`, focused tests, merge-conflict resolution |
+| **Blockers** | None. |
+| **Related PR** | #8 |
+| **Notes** | Resolved merge conflicts against `origin/main`; moved Worker auth before `/mcp`; memoized MCP transports in Node and Worker entrypoints; standardized `asfdk_authority_chain`; restored OTOI-first resolution for `.toi.default`; made path redaction preserve HTTP(S) URLs; made Pi extension-load test self-contained; fixed CodeQL test assertions. Local `npm test` and `npm run build` passed before final docs-only bookkeeping. Remote PR checks passed on commit `3757f5c`; final bookkeeping pushed separately. |
+
+### THREAD-007 — Architecture reframe: ASFDK Harness as control plane, Pi as first runtime
+| Field | Value |
+|---|---|
+| **Thread ID** | THREAD-007 |
+| **Status** | 🟡 In Progress |
+| **Started** | 2026-06-28 |
+| **Owner** | opencode |
+| **Branch** | `codex/fix-governance-tool-gating` |
+| **Task** | Reframe ASFDK Harness from "Pi package and SDK runner" to "Solidarity Framework runtime/control plane governing agent sessions, A2A delegation, MCP/tool surfaces, TOI/OTOI resolution, preflight checks, receipts, and escalation across NeuroLift agent runtimes. Pi is the first supported cofounder-agent runtime, not the boundary." |
+| **Scope** | `README.md`, `CLAUDE.md`, `AGENTS.md`, `package.json`, `src/harness.ts`, `src/cli.ts`, `src/AGENTS.md`, `src/CLAUDE.md`, `src/README.md`, `skills/asfdk-harness/SKILL.md`, `.otoi`, `nltotoi.json` |
+| **Blockers** | None. |
+| **Related PR** | TBD from `codex/fix-governance-tool-gating` |
+| **Notes** | Updated 11 files to depi-ify the framing and reposition the harness as a runtime-agnostic control plane. Changed `harness.ts` defaults from `pi-user`/`PI_SESSION_ID` to `asfdk-user`/`ASFDK_SESSION_ID`. Updated `.otoi` agent id from `pi-asfdk-harness` to `asfdk-harness` with expanded role. All 45 tests pass, `tsc` and `cf:check` clean. |
+
+---
+
+### THREAD-006 — Zed repo walkthrough
+| Field | Value |
+|---|---|
+| **Thread ID** | THREAD-006 |
+| **Status** | 🟢 Complete |
+| **Started** | 2026-06-25 |
+| **Owner** | Zed GPT-5.5 |
+| **Branch** | `round-2-consolidation` |
+| **Task** | Walk through repository structure, governance context, implementation surfaces, tests, and current validation state. |
+| **Scope** | Read-only inspection of repo files plus required agent registration/handoff records. |
+| **Blockers** | None. |
+| **Related PR** | TBD |
+| **Notes** | Reviewed required governance docs, README, package metadata, Pi extension, ASFDK harness wrapper, tools, policy checks, TOI/OTOI protocol loader, A2A card generation, MCP server, Workers/Agents SDK entrypoint, governance helper modules, docs, skills, and test suite. Ran `npm test`; TypeScript check, Workers check, and 29 unit tests passed. |
 
 ---
 
