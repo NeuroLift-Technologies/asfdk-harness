@@ -5,7 +5,7 @@
     "timestamp": "2026-11-28T18:35:00Z",
     "version": "v1.0.0",
     "version_notes": "Implementation handoff completing chain NLT-HND-2026-003: A2A card path-redaction fix + OTOI Propose & Approve workflow on the Worker edge.",
-    "status": "Complete — working tree ready for Joshua's PR",
+    "status": "Complete — PR #49 open for Joshua's review",
     "classification": "Internal",
     "human_collaborator": "Joshua W. Dorsey, Sr.",
     "interaction_type": "Collaborative Handoff (chain position 2 of 2)",
@@ -25,7 +25,7 @@
       "context_sharing_mode": "Selective",
       "context_filters": ["relevance", "privacy", "task scope"],
       "thread_preservation": true,
-      "pr_only_workflow_honored": "No commits made; all changes live in the local working tree"
+      "pr_only_workflow_honored": "Delivered as PR #49 (commit 851d63d) on 2026-11-28 under Joshua's explicit approval"
     }
   },
   "handoff_record": {
@@ -35,7 +35,7 @@
     "timestamp": "2026-11-28T18:35:00Z",
     "otoi_version": "ORG-DEV-OTOI-1.0.4",
     "repo": "NeuroLift-Technologies/asfdk-harness",
-    "branch": "main (local working tree only — no commits per PR-only guardrail)",
+    "branch": "cline/otoi-propose-approve-workflow (commit 851d63d)",
     "work_completed": [
       "A2A Agent Card path-redaction fix: new canonical src/redact.ts; A2AAgentCardOptions.exposePaths (default redacted) wired into createA2AAgentCard (governance.toiPath/otoiPath, metadata.cwd, path-like diagnostics); AsfdkHarness.a2aAgentCard exposes paths only in DEVELOPMENT mode; harness redactPath/redactPathInString delegate to the shared module. Smoke-tested: agentId=cline card emits [REDACTED_PATH] fields.",
       "OTOI Propose & Approve workflow (NLT-HND-2026-003 / ADR-001 Decision R8): src/governance/otoi-updates.ts (proposeOtoiUpdate, decideOtoiUpdate, status/list, mergeAgentProposals, bumpMinorVersion — schema-validated via otoi.parseCharter at stage AND commit time); D1 migration 0001_otoi_update_registry.sql (staging queue + audit ledger); MCP tool asfdk_propose_otoi_update registered Worker-only via the new createMcpServer workerTools context; server.ts human-gated REST endpoints (list/status/approve/reject) behind the bearer-token gate; commit path writes ledger + queue state atomically via D1 batch() then commits to GOVERNANCE KV ('otoi') and invalidates the memoized harness; wrangler.jsonc adds the toi_otoi_registry D1 binding (database_id placeholder pending provisioning).",
@@ -85,6 +85,6 @@
       "CLI-runner smoke: createA2AAgentCard with agentId=cline emits [REDACTED_PATH] in governance.toiPath/otoiPath and metadata.cwd"
     ],
     "tests_passing": true,
-    "pr_url": "TBD — PR-only workflow; Joshua reviews and opens"
+    "pr_url": "https://github.com/NeuroLift-Technologies/asfdk-harness/pull/49"
   }
 }

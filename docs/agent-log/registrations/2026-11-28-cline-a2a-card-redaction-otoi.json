@@ -10,7 +10,7 @@
     "acknowledged_otoi": true,
     "otoi_version": "ORG-DEV-OTOI-1.0.4",
     "working_repo": "NeuroLift-Technologies/asfdk-harness",
-    "working_branch": "main (local working tree only — no commits per PR-only guardrail)",
+    "working_branch": "cline/otoi-propose-approve-workflow (PR #49)",
     "capabilities_self_reported": [
       "Code reading/editing and TypeScript test authoring",
       "ASFDK governance MCP surface usage (status, assess_text, update_preferences, review_tool_call, a2a_agent_card, discovery_hub)",
@@ -20,7 +20,7 @@
     "known_limitations": [
       "asfdk_update_preferences returned TOI validation valid:false (PARSE: 'A .toi document must be a JSON object') for a nested OTOI charter payload — the seam appears to expect a JSON-string .toi document while the MCP input schema delivers an object; escalated to Joshua W. Dorsey, Sr. instead of retrying",
       "Charter file .otoi remains untouched pending explicit authorization (src/AGENTS.md: agents must not modify .toi/.otoi)",
-      "No commits or pushes performed — PR-only workflow for agent-authored changes"
+      "PR-only workflow honored: PR #49 opened 2026-11-28 under Joshua's explicit approval (cline/otoi-propose-approve-workflow @ 851d63d)"
     ],
     "preferred_handoff_format": "Structured JSON handoff record + docs/active-threads.md entry"
   }
