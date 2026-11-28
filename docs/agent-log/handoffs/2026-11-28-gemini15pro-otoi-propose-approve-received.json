@@ -1,0 +1,63 @@
+{
+  "artifact_metadata": {
+    "document_type": "Handoff",
+    "document_id": "NLT-HND-2026-003",
+    "timestamp": "2026-11-28T11:52:00-05:00",
+    "version": "v1.0.0",
+    "version_notes": "Authorizing the 'Propose & Approve' MCP workflow for OTOI ecosystem updates via D1/KV.",
+    "status": "Received and executed by Cline",
+    "classification": "Internal",
+    "human_collaborator": "Joshua W. Dorsey, Sr.",
+    "ai_collaborator": {
+      "name": "Gemini 1.5 Pro",
+      "role": "Handoff compilation and architectural translation",
+      "version": "Gemini 1.5 Pro"
+    },
+    "interaction_type": "Collaborative Handoff",
+    "session_context": "Designing a frictionless UX for adding agents to the OTOI ecosystem via generative AI, without violating ADR-001 Decision R8 (read-only governance).",
+    "agent_lineage": [
+      {
+        "name": "Gemini 1.5 Pro",
+        "version": "Gemini 1.5 Pro",
+        "role": "Handoff compilation and architectural translation"
+      }
+    ],
+    "handoff_chain": {
+      "origin": { "agent": "Gemini 1.5 Pro", "platform": "Gemini Workspace", "session_id": "2f341e1b-8792-498e-b935-08b437f1682b" },
+      "destination": { "agent": "Cline", "platform": "Terminal/IDE", "reason": "Capability match (implementation execution)" },
+      "chain_position": "1 of 2",
+      "full_chain": ["Gemini 1.5 Pro — (Complete)", "Cline — (Next)"]
+    },
+    "context_package": {
+      "current_thread": "Implementing the 'Propose & Approve' MCP tool for OTOI ecosystem updates.",
+      "previous_work": "Approved the Worker A2A Hub via executive override. Resolved UX friction of manually editing .otoi files by designing a staging queue that relies on the human for the final write execution.",
+      "constraints": "ADR-001 Decision R8 strictly prohibits agents from having direct write access to governance files. The MCP tool must stage the request and require a human approval gate before committing the charter update to D1.",
+      "success_patterns": "Zero-friction chat UX combined with absolute human authority over governance writes."
+    },
+    "josh_considerations": {
+      "cognitive_state": "Multi-threading",
+      "processing_style": "Direct, structured execution. UX is paramount, but cannot compromise the fail-closed security posture.",
+      "agency_preservation": "The human must be the final executor of the write operation. The agent merely constructs the JSON and proposes it."
+    },
+    "continuation_plan": {
+      "next_steps": "Cline implements the staging queue in D1, the asfdk_propose_otoi_update tool on the Worker, and the approval hook.",
+      "integration_points": "Cloudflare Worker MCP server, D1 (toi_otoi_registry), KV cache, and the AG-UI push notification/local prompt.",
+      "potential_blockers": "Handling MCP timeouts if the human delays approval. May require returning a 'staged' status and a webhook/callback pattern.",
+      "handback_expectations": "Summary of PRs and confirmation of successful D1/KV write upon human approval."
+    },
+    "otoi_compliance": {
+      "referral_protocol": "Transparent and logged",
+      "context_sharing_mode": "Selective",
+      "context_filters": ["relevance", "privacy", "task scope"],
+      "thread_preservation": true
+    },
+    "related_documents": ["NLT-ADR-2026-001"]
+  },
+  "receipt": {
+    "received_by": "Cline",
+    "received_at": "2026-11-28T15:30:00Z",
+    "channel": "Direct relay from Joshua W. Dorsey, Sr. in-session",
+    "authorization": "Explicit in-session direction from Joshua W. Dorsey, Sr.: 'proceed with this handoff'",
+    "execution_record": "docs/agent-log/handoffs/2026-11-28-cline-otoi-propose-approve-implementation.json"
+  }
+}

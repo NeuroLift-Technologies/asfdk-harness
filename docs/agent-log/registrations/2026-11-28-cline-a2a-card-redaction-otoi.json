@@ -1,0 +1,27 @@
+{
+  "agent_registration": {
+    "agent_name": "Cline",
+    "platform": "Cline (VS Code extension / terminal coding agent)",
+    "version": "Cline coding agent (model per user configuration)",
+    "session_id": "2026-11-28-cline-a2a-card-redaction-otoi",
+    "entry_date": "2026-11-28",
+    "entry_timestamp": "2026-11-28T14:50:00Z",
+    "entry_point": "Direct task from Joshua W. Dorsey, Sr.: retrieve the ASFDK A2A agent card, pass agentId=cline via the SDK CLI runner, fix the raw-SDK path-redaction gap in createA2AAgentCard, and register Cline in the OTOI charter via asfdk_update_preferences under explicit user authorization.",
+    "acknowledged_otoi": true,
+    "otoi_version": "ORG-DEV-OTOI-1.0.4",
+    "working_repo": "NeuroLift-Technologies/asfdk-harness",
+    "working_branch": "main (local working tree only — no commits per PR-only guardrail)",
+    "capabilities_self_reported": [
+      "Code reading/editing and TypeScript test authoring",
+      "ASFDK governance MCP surface usage (status, assess_text, update_preferences, review_tool_call, a2a_agent_card, discovery_hub)",
+      "SDK CLI-runner invocation — generated and verified an A2A Agent Card with agentId=cline override",
+      "Policy-layer reviewed shell discovery and validation runs"
+    ],
+    "known_limitations": [
+      "asfdk_update_preferences returned TOI validation valid:false (PARSE: 'A .toi document must be a JSON object') for a nested OTOI charter payload — the seam appears to expect a JSON-string .toi document while the MCP input schema delivers an object; escalated to Joshua W. Dorsey, Sr. instead of retrying",
+      "Charter file .otoi remains untouched pending explicit authorization (src/AGENTS.md: agents must not modify .toi/.otoi)",
+      "No commits or pushes performed — PR-only workflow for agent-authored changes"
+    ],
+    "preferred_handoff_format": "Structured JSON handoff record + docs/active-threads.md entry"
+  }
+}

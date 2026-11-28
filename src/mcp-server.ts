@@ -112,9 +112,24 @@ function toolError(error: unknown, hint?: string): { isError: true; content: [{ 
 // ---------------------------------------------------------------------------
 
 /**
+ * Context for Worker-edge-only tools backed by the OTOI "Propose & Approve" store
+ * (D1 staging queue + GOVERNANCE KV active charter). Local stdio/HTTP entrypoints
+ * pass no context, so these tools are unavailable outside the governed Worker edge.
+ * ADR-001 Decision R8: agents propose updates; only a human approves and commits.
+ */
+export interface OtoiProposeToolContext {
+  proposeOtoiUpdate?: (input: {
+    update_type?: string;
+    agents?: unknown;
+    justification?: string;
+    proposed_by?: string;
+  }) => Promise<Record<string, unknown>>;
+}
+
+/**
  * Create and configure the MCP server with ASFDK tools.
  */
-function createMcpServer(harness: AsfdkHarness): McpServer {
+function createMcpServer(harness: AsfdkHarness, workerTools: OtoiProposeToolContext = {}): McpServer {
   const exposeSensitiveGovernanceTools = canExposeSensitiveGovernanceTools(harness.mode);
 
   const server = new McpServer(
@@ -724,6 +739,73 @@ Do NOT expose this raw output directly to end users without redacting sensitive 
   }
 
   // ---------------------------------------------------------------------------
+  // -------------------------------------------------------------------------
+  // Tool: asfdk_propose_otoi_update (Worker edge only — registered when the
+  // entrypoint supplies the D1-backed handler via workerTools. ADR-001
+  // Decision R8: agents propose; only a human approves and commits.)
+  // -------------------------------------------------------------------------
+  if (workerTools.proposeOtoiUpdate) {
+    const proposeOtoiUpdate = workerTools.proposeOtoiUpdate;
+    server.registerTool(
+      "asfdk_propose_otoi_update",
+      {
+        title: "Propose OTOI Update",
+        description: `Propose an update to the OTOI eco charter (e.g. add a new agent). This tool BUILDS and
+STAGES the proposal — it can never write governance itself (ADR-001 Decision R8).
+
+How the Propose & Approve workflow works:
+1. Merges the proposed agents into the current active charter and validates the
+   result against the OTOI schema (otoi.parseCharter) BEFORE staging anything.
+2. Inserts the validated proposal into the D1 toi_otoi_registry pending queue.
+3. Returns "pending_human_approval" plus the exact approve/reject commands.
+4. ONLY a human holding the API token can approve via the gated REST endpoint with
+   the literal confirmation "[Approve]"; the commit then writes the charter to the
+   active GOVERNANCE KV registry and appends an audit ledger row.
+
+Fail-closed: if staging fails, nothing is stored and the active charter is
+untouched. An unapproved proposal cannot bypass the queue.`,
+        inputSchema: z
+          .object({
+            update_type: z.literal("agents").optional(),
+            agents: z
+              .array(
+                z.object({
+                  id: z.string().min(1).describe("Agent identifier to add or update in the charter."),
+                  role: z.string().optional().describe("Human-readable role of the agent."),
+                  modalities: z.array(z.string()).optional().describe("Interaction modalities."),
+                  affordances: z.array(z.string()).optional().describe("Allowed affordances for this agent."),
+                }),
+              )
+              .min(1)
+              .describe("Agent entries to add or update in the OTOI charter."),
+            justification: z.string().optional().describe("Why this change is proposed (audit trail)."),
+            proposed_by: z.string().optional().describe("Identifier of the proposing agent (audit trail)."),
+          })
+          .strict(),
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
+      },
+      async (input) => {
+        try {
+          const result = await proposeOtoiUpdate(input);
+          return {
+            content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+            structuredContent: result,
+          };
+        } catch (error) {
+          return toolError(
+            error,
+            "The proposal was NOT staged. Fix the reported validation errors and re-propose; nothing in the active charter changed.",
+          );
+        }
+      },
+    );
+  }
+
   // Tool: asfdk_discovery_hub
   // Advertises the A2A discovery hub so every client that connects to this MCP
   // server automatically knows where agents register and find each other.

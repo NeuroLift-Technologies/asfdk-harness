@@ -17,7 +17,7 @@ It adds Solidarity Framework hooks around agent runtime sessions so prompts and 
 - **MCP Server** exposing ASFDK tools via Model Context Protocol
 - **TOI/OTOI protocol loader** for local `.toi` and `.otoi`
 - **Third-party protocol registry** for A2A, AG-UI, ACP, OpenAPI/REST, and watchlist protocols
-- **A2A Agent Card generator** derived from the active TOI/OTOI snapshot and third-party registry
+- **A2A Agent Card generator** derived from the active TOI/OTOI snapshot and third-party registry; local paths in `governance`/`metadata` are redacted to `[REDACTED_PATH]` outside development mode (opt out via the `exposePaths` option)
 - **Turn preflight hook** using ASFDK assessment context
 - **Tool-call policy hook** for high-risk shell commands and sensitive local paths
 - **Standalone SDK runner** for one-shot Pi prompts with ASFDK hooks enabled

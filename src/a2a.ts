@@ -1,4 +1,5 @@
 import { createProtocolSnapshot, type GovernanceProtocolContext, type ThirdPartyProtocolProfile } from "./protocols.js";
+import { redactAbsolutePath, redactPathsInText } from "./redact.js";
 import { ASFDK_TOOL_SKILLS, isSensitiveGovernanceToolName } from "./tools.js";
 
 export interface A2ASkill {
@@ -35,6 +36,15 @@ export interface A2AAgentCardOptions {
   streaming?: boolean;
   pushNotifications?: boolean;
   includeSensitiveGovernanceTools?: boolean;
+  /**
+   * Expose absolute local filesystem paths in the card (governance.toiPath,
+   * governance.otoiPath, metadata.cwd, and path-like diagnostics). Defaults to
+   * false — paths are redacted to [REDACTED_PATH] so no ASFDK surface (library,
+   * stdio MCP, HTTP/Workers, SDK CLI runner) hands local filesystem topology to
+   * the model outside development mode. AsfdkHarness.a2aAgentCard() wires this to
+   * FoundationMode.DEVELOPMENT.
+   */
+  exposePaths?: boolean;
 }
 
 export interface A2AAgentCard {
@@ -108,6 +118,15 @@ export function createA2AAgentCard(
     );
   }
 
+  // Redact absolute local paths by default so every card surface (library, stdio
+  // MCP, HTTP/Workers, SDK CLI runner) inherits the same [REDACTED_PATH] format
+  // as harness.status()/redactProtocolPaths(). Callers in development mode (or
+  // explicit exposePaths: true) keep the real paths.
+  const exposePaths = options.exposePaths ?? false;
+  const safeDiagnostics = diagnostics.map((diagnostic) =>
+    exposePaths ? diagnostic : redactPathsInText(diagnostic),
+  );
+
   return {
     kind: "a2a-agent-card",
     protocolVersion: options.protocolVersion ?? A2A_PROTOCOL_VERSION,
@@ -144,8 +163,8 @@ export function createA2AAgentCard(
       ],
     },
     governance: {
-      toiPath: context.toiPath,
-      otoiPath: context.otoiPath,
+      toiPath: exposePaths ? context.toiPath : redactAbsolutePath(context.toiPath),
+      otoiPath: exposePaths ? context.otoiPath : redactAbsolutePath(context.otoiPath),
       toiAuthor: context.effectiveToi?.identity?.author,
       privacy: toPlainRecord(context.effectiveToi?.privacy),
       agency: toPlainRecord(context.effectiveToi?.agency),
@@ -168,9 +187,9 @@ export function createA2AAgentCard(
     interopProtocols,
     metadata: {
       generatedAt: new Date().toISOString(),
-      cwd: context.cwd,
+      cwd: exposePaths ? context.cwd : redactAbsolutePath(context.cwd),
       protocolSurface: snapshot.protocols,
-      diagnostics,
+      diagnostics: safeDiagnostics,
     },
   };
 }

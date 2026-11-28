@@ -18,6 +18,7 @@ import {
   type PromptMode,
 } from "./protocols.js";
 import { createA2AAgentCard, type A2AAgentCard } from "./a2a.js";
+import { redactAbsolutePath, redactPathsInText } from "./redact.js";
 import { loadAsfdk } from "./asfdk-runtime.js";
 
 // Re-export the shared provenance surface so tools.ts / mcp-server.ts / tests
@@ -234,6 +235,9 @@ export class AsfdkHarness {
       agentName: "ASFDK Harness",
       url: this.a2aUrl,
       includeSensitiveGovernanceTools: canExposeSensitiveGovernanceTools(this.mode),
+      // Same rule as status()/protocolSnapshot(): absolute local paths are only
+      // exposed in development mode; every other mode emits [REDACTED_PATH].
+      exposePaths: this.mode === FoundationMode.DEVELOPMENT,
     });
   }
 
@@ -275,16 +279,9 @@ export class AsfdkHarness {
     // Don't redact in development mode
     if (this.mode === FoundationMode.DEVELOPMENT) return path;
 
-    // Check if this looks like an absolute path
-    if (
-      typeof path === "string" &&
-      (path.startsWith("/") ||
-        (path.length > 1 && path[1] === ":" && (path[2] === "\\" || path[2] === "/")))
-    ) {
-      return "[REDACTED_PATH]";
-    }
-
-    return path;
+    // Delegate to the shared canonical implementation so every ASFDK surface
+    // (protocol snapshots, A2A Agent Card, tools) uses one redaction format.
+    return typeof path === "string" ? redactAbsolutePath(path) : path;
   }
 
   /**
@@ -295,9 +292,7 @@ export class AsfdkHarness {
     // Don't redact in development mode
     if (this.mode === FoundationMode.DEVELOPMENT) return text;
 
-    return text
-      .replace(/(^|[\s([{:;,"'])((?:\/[A-Za-z0-9._-]+){2,})(?=$|[\s)\]}:;,"'])/g, "$1[REDACTED_PATH]")
-      .replace(/\b[A-Za-z]:\\[A-Za-z0-9._-]+(?:\\[A-Za-z0-9._-]+)+\b/g, "[REDACTED_PATH]");
+    return redactPathsInText(text);
   }
 }
 

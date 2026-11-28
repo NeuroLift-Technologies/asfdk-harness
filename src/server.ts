@@ -2,6 +2,13 @@ import { routeAgentRequest } from "agents";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { AsfdkHarness } from "./harness.js";
 import { createMcpServer } from "./mcp-server.js";
+import {
+  decideOtoiUpdate,
+  getOtoiUpdateStatus,
+  listOtoiUpdates,
+  proposeOtoiUpdate,
+  type OtoiUpdateStore,
+} from "./governance/otoi-updates.js";
 
 export { AsfdkGovernanceAgent } from "../agents/asfdk-governance/agent.js";
 
@@ -44,11 +51,120 @@ async function getMcpHarness(env: Env): Promise<AsfdkHarness> {
   return mcpHarnessPromise;
 }
 
+/**
+ * Build the D1/KV store for the OTOI "Propose & Approve" workflow
+ * (NLT-HND-2026-003). GOVERNANCE KV ("otoi" key) holds the active charter;
+ * D1 `toi_otoi_registry` (binding: DB) is the staging queue + audit ledger.
+ */
+function otoiUpdateStore(env: Env): OtoiUpdateStore {
+  const withSecrets = env as Env & { ASFDK_OTOI_CONTENT?: string };
+  return {
+    db: env.DB,
+    kv: env.GOVERNANCE,
+    fallbackOtoi: withSecrets.ASFDK_OTOI_CONTENT,
+  };
+}
+
+/** Drop the memoized harness so future requests re-read the charter after a commit. */
+function invalidateMcpHarnessCache(): void {
+  mcpHarnessPromise = undefined;
+}
+
+const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body, null, 2), { status, headers: JSON_HEADERS });
+}
+
+async function readBodyJson(request: Request): Promise<Record<string, unknown>> {
+  try {
+    const body: unknown = await request.json();
+    return body && typeof body === "object" && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Human-gated OTOI proposal endpoints — behind the same bearer-token gate as /mcp.
+ * Approval/rejection require the human-held API token AND the explicit
+ * "[Approve]"/"[Reject]" confirmation string (ADR-001 Decision R8).
+ */
+async function handleOtoiProposals(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const segments = url.pathname
+    .slice("/governance/otoi/proposals".length)
+    .split("/")
+    .filter(Boolean);
+  const method = request.method.toUpperCase();
+  const store = otoiUpdateStore(env);
+  const proposalId = segments.length > 0 ? segments[0] : null;
+
+  try {
+    // Collection: GET lists staged proposals. Staging happens via the MCP tool only.
+    if (segments.length === 0) {
+      if (method !== "GET") {
+        return json(405, {
+          error: "Proposals are staged via the asfdk_propose_otoi_update MCP tool. Use GET to list staged proposals.",
+        });
+      }
+      const proposals = await listOtoiUpdates(store, 50);
+      return json(200, { proposals });
+    }
+
+    // Item status: GET /governance/otoi/proposals/{id}
+    if (segments.length === 1 && method === "GET") {
+      const id = segments[0];
+      if (id === undefined) return json(404, { error: "Proposal not found." });
+      const proposal = await getOtoiUpdateStatus(store, id);
+      return proposal ? json(200, { proposal }) : json(404, { error: "Proposal not found." });
+    }
+
+    // Human gate: POST /governance/otoi/proposals/{id}/approve|reject
+    if (
+      segments.length === 2 &&
+      method === "POST" &&
+      (segments[1] === "approve" || segments[1] === "reject")
+    ) {
+      const decision = segments[1] === "approve" ? "approve" : "reject";
+      const body = await readBodyJson(request);
+      const confirmation = typeof body.confirmation === "string" ? body.confirmation : "";
+      const id = segments[0];
+      if (id === undefined) return json(404, { error: "Proposal not found." });
+      const decidedBy = typeof body.decided_by === "string" ? body.decided_by : undefined;
+      const result = await decideOtoiUpdate(store, id, decision, confirmation, decidedBy);
+      if (result.status === "committed") {
+        // Charter committed to KV — drop the memoized harness so subsequent
+        // requests resolve the new charter instead of the stale copy.
+        invalidateMcpHarnessCache();
+      }
+      return json(200, result);
+    }
+
+    return json(404, { error: "Not found." });
+  } catch (error) {
+    // Fail-closed: any failure here leaves the active charter untouched.
+    return json(400, {
+      error: error instanceof Error ? error.message : String(error),
+      proposal_id: proposalId,
+    });
+  }
+}
+
 // Stateless Streamable HTTP requires a fresh server + transport per request;
 // the SDK throws "Stateless transport cannot be reused across requests" otherwise.
 // Only the harness (expensive ASFDK init) is memoized and shared.
 async function handleMcpRequest(request: Request, env: Env): Promise<Response> {
-  const server = createMcpServer(await getMcpHarness(env));
+  const server = createMcpServer(await getMcpHarness(env), {
+    // OtoiProposalResult is an interface (no implicit index signature), so cast to
+    // the Record shape the shared MCP registration expects for structured output.
+    proposeOtoiUpdate: (input) =>
+      proposeOtoiUpdate(otoiUpdateStore(env), input).then(
+        (result) => result as unknown as Record<string, unknown>,
+      ),
+  });
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
   });
@@ -70,6 +186,12 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === MCP_PATH) {
       return handleMcpRequest(request, env);
+    }
+    if (
+      url.pathname === "/governance/otoi/proposals" ||
+      url.pathname.startsWith("/governance/otoi/proposals/")
+    ) {
+      return handleOtoiProposals(request, env);
     }
 
     return (

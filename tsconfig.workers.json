@@ -4,7 +4,11 @@
     "module": "ES2022",
     "moduleResolution": "bundler",
     "lib": ["ES2022"],
-    "types": ["@cloudflare/workers-types", "node"],
+    // Runtime globals (KVNamespace, D1Database, Ai, DurableObjectNamespace, ...) are
+    // generated into worker-configuration.d.ts by `npm run cf:typegen`. The installed
+    // @cloudflare/workers-types no longer ships a root types entry (TS2688), so it is
+    // intentionally not listed here; it remains a devDependency for date-file consumers.
+    "types": ["node"],
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true,

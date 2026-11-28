@@ -1,0 +1,30 @@
+-- OTOI "Propose & Approve" workflow (NLT-HND-2026-003)
+-- Staging queue + audit ledger for the D1 `toi_otoi_registry` database.
+-- ADR-001 Decision R8: agents propose; only a human approves and commits. The
+-- ACTIVE charter lives in the GOVERNANCE KV namespace (key "otoi"); these tables
+-- only ever hold staged proposals and an applied-update ledger.
+
+CREATE TABLE IF NOT EXISTS otoi_update_requests (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+  proposed_by TEXT NOT NULL DEFAULT 'unknown-agent',
+  proposal_json TEXT NOT NULL,
+  charter_after_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  decided_at TEXT,
+  decided_by TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_otoi_update_requests_status
+  ON otoi_update_requests (status, created_at);
+
+CREATE TABLE IF NOT EXISTS otoi_charter_ledger (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  request_id TEXT NOT NULL,
+  version TEXT NOT NULL,
+  charter_json TEXT NOT NULL,
+  applied_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_otoi_charter_ledger_request
+  ON otoi_charter_ledger (request_id);

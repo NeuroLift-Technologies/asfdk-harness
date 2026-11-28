@@ -63,6 +63,21 @@ test("a2aAgentCard derives a governed A2A card from the active protocol snapshot
   assert.ok(card.skills.every((skill) => Array.isArray(skill.tags) && skill.tags.length > 0));
 });
 
+test("a2aAgentCard redacts local paths outside development mode", async () => {
+  const card = await harness.a2aAgentCard();
+  assert.equal(card.governance.toiPath, "[REDACTED_PATH]");
+  assert.equal(card.governance.otoiPath, "[REDACTED_PATH]");
+  assert.equal(card.metadata.cwd, "[REDACTED_PATH]");
+});
+
+test("a2aAgentCard exposes real paths in development mode", async () => {
+  const dev = new AsfdkHarness({ mode: FoundationMode.DEVELOPMENT });
+  const card = await dev.a2aAgentCard();
+  assert.notEqual(card.governance.toiPath, "[REDACTED_PATH]");
+  assert.equal(card.metadata.cwd, process.cwd());
+  await dev.shutdown();
+});
+
 test("assessText returns an interaction and an emotionalState", async () => {
   const r = await harness.assessText("I am feeling calm and focused today.");
   assert.ok(r.interaction);
