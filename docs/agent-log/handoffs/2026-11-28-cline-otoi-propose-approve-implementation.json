@@ -41,7 +41,7 @@
       "OTOI Propose & Approve workflow (NLT-HND-2026-003 / ADR-001 Decision R8): src/governance/otoi-updates.ts (proposeOtoiUpdate, decideOtoiUpdate, status/list, mergeAgentProposals, bumpMinorVersion — schema-validated via otoi.parseCharter at stage AND commit time); D1 migration 0001_otoi_update_registry.sql (staging queue + audit ledger); MCP tool asfdk_propose_otoi_update registered Worker-only via the new createMcpServer workerTools context; server.ts human-gated REST endpoints (list/status/approve/reject) behind the bearer-token gate; commit path writes ledger + queue state atomically via D1 batch() then commits to GOVERNANCE KV ('otoi') and invalidates the memoized harness; wrangler.jsonc adds the toi_otoi_registry D1 binding (database_id placeholder pending provisioning).",
       "tsconfig.workers.json fix: removed '@cloudflare/workers-types' from the types array (installed package no longer ships a root types entry → TS2688); runtime globals now come from the wrangler-generated worker-configuration.d.ts (regenerated via npm run cf:typegen with the new DB binding).",
       "Environment repairs (node_modules only, --no-save --no-package-lock): restored missing/truncated declaration files in ai@6.0.211 (dist/index.d.ts), workers-ai-provider@3.2.1 (dist/index.d.mts), and vfile (truncated lib/index.d.ts) — these were corrupting the workers-lane typecheck.",
-      "Records: §3 agent registration, receipt of NLT-HND-2026-003, workflow spec docs/otoi-propose-approve-workflow.md, THREAD-010 in docs/active-threads.md, and this handoff record."
+      "Records: §3 agent registration, receipt of NLT-HND-2026-003, workflow spec docs/otoi-propose-approve-workflow.md, THREAD-016 in docs/active-threads.md, and this handoff record."
     ],
     "work_in_progress": [],
     "blockers": [
@@ -74,7 +74,7 @@
       "docs/agent-log/registrations/2026-11-28-cline-a2a-card-redaction-otoi.json (new)",
       "docs/agent-log/handoffs/2026-11-28-gemini15pro-otoi-propose-approve-received.json (new)",
       "docs/agent-log/handoffs/2026-11-28-cline-otoi-propose-approve-implementation.json (new, this file)",
-      "docs/active-threads.md (THREAD-010)"
+      "docs/active-threads.md (THREAD-016)"
     ],
     "tests_run": [
       "npm run check (tsc --noEmit) — PASS",

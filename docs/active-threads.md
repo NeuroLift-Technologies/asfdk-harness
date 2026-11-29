@@ -2,11 +2,27 @@
 
 > This file tracks active work threads. Agents must read this at session start and update it during and at the end of each session.
 
-**Last updated:** 2026-11-04T20:55:00Z
+**Last updated:** 2026-11-29T01:20:00Z
 
 ---
 
 ## Active Threads
+
+### THREAD-016 — OTOI Propose & Approve workflow (Worker edge) + A2A card path redaction
+
+| Field | Value |
+|---|---|
+| **Thread ID** | THREAD-016 |
+| **Status** | 🟡 In Progress — PR #49 open for review (branch cline/otoi-propose-approve-workflow); pending: merge, D1 provisioning, deploy sign-off |
+| **Started** | 2026-11-28 |
+| **Owner** | Cline (executive handoff NLT-HND-2026-003 from Gemini 1.5 Pro; Joshua-directed) |
+| **Branch** | `cline/otoi-propose-approve-workflow` (PR-only per guardrail) |
+| **Task** | 1) Fix raw-SDK A2A Agent Card path redaction (governance.toiPath/otoiPath, metadata.cwd, path-like diagnostics) — done. 2) Implement `asfdk_propose_otoi_update` MCP tool (Worker-only registration), D1 `toi_otoi_registry` staging queue + audit ledger, human `[Approve]`/`[Reject]` REST gate, KV commit + harness-cache invalidation, per ADR-001 Decision R8. |
+| **Scope** | `src/redact.ts` (new), `src/a2a.ts`, `src/harness.ts`, `test/harness.test.ts`, `README.md`, `src/mcp-server.ts`, `src/server.ts`, `src/governance/otoi-updates.ts` (new), `migrations/0001_otoi_update_registry.sql` (new), `migrations/`, `wrangler.jsonc`, `tsconfig.workers.json`, `test/otoi-updates.test.ts` (new), `docs/otoi-propose-approve-workflow.md` (new), agent-log records, this file |
+| **Overlap scan** | THREAD-002 (MCP ownership) normally fences `src/mcp-server.ts`; entry into that file was authorized by executive handoff NLT-HND-2026-003 + Joshua's in-session direction ("proceed with this handoff") and is additive: one new tool registered only when a Worker-edge handler is supplied. THREAD-009 (C5 provenance) files untouched. Escalate-list (`governance/*`, `authority/`, `policy.ts`, `ASFDK_TOOL_SKILLS`, `src/cli.ts`) respected except the authorized new governance module. |
+| **Blockers** | D1 database `toi_otoi_registry` not provisioned — `wrangler.jsonc` `database_id` is a placeholder until Joshua runs `npx wrangler d1 create toi_otoi_registry`. Runbook in `docs/otoi-propose-approve-workflow.md`. |
+| **Related PR** | #49 |
+| **Notes** | Fail-closed per R8, verified by 8 new tests (test/otoi-updates.test.ts): staging never writes the active GOVERNANCE KV charter; approval requires the human-held bearer token AND the literal `[Approve]` string; commit lands audit ledger + queue state atomically via D1 batch() before the KV write; double-decide refused; reject leaves KV untouched; charter validated via `otoi.parseCharter` at stage AND commit time. Validation: `npm run check` ✅, `cf:check` ✅ (after TS2688 fix — installed `@cloudflare/workers-types` no longer ships root types; runtime globals come from regenerated `worker-configuration.d.ts`), `cf:typegen` ✅ (DB binding present), full suite 104 tests / 101 pass / 3 pre-existing environmental failures (asfdk 0.2.4 vs lockfile 0.2.2; broken nested typebox install breaking extension-load; Windows-only `text.includes(process.cwd())` escaping assertion). Repaired corrupted node_modules locally (`ai`, `workers-ai-provider`, `vfile` — missing/truncated declaration files) with `--no-save --no-package-lock`. asfdk_update_preferences returned TOI validation `valid:false` (`A .toi document must be a JSON object`) for a nested OTOI payload — seam bug escalated; `.otoi` file left untouched pending explicit authorization. nlt-pi mirror intentionally not hand-edited (vendored: re-sync from upstream after commit). |
 
 ### THREAD-015 — Harden policy.ts guardrail gaps; read protocol files once; redact protocol paths
 | Field | Value |
@@ -242,100 +258,3 @@
 | **Blockers** | None. |
 | **Related PR** | TBD |
 | **Notes** | Reviewed required governance docs, README, package metadata, Pi extension, ASFDK harness wrapper, tools, policy checks, TOI/OTOI protocol loader, A2A card generation, MCP server, Workers/Agents SDK entrypoint, governance helper modules, docs, skills, and test suite. Ran `npm test`; TypeScript check, Workers check, and 29 unit tests passed. |
-
----
-
-### THREAD-010 — A2A Infrastructure: Discovery Hub + Translation Proxy + Message Routing
-| Field | Value |
-|---|---|
-| **Thread ID** | THREAD-010 |
-| **Status** | 🟢 Complete |
-| **Started** | 2026-08-17 |
-| **Owner** | AI CTO Agent |
-| **Branch** | `main` |
-| **Task** | Build A2A discovery hub, A2A-to-OpenCode translation proxy, message routing, and systemd services to enable governed agent-to-agent delegation. |
-| **Scope** | `src/discovery-hub.ts`, `src/a2a-proxy.ts`, `src/mcp-server.ts`, `package.json`, systemd services |
-| **Blockers** | None. |
-| **Related PR** | TBD |
-| **Notes** | **Complete A2A infrastructure operational.** (1) Discovery hub at port 3001 with REST API + MCP tools for agent registration/discovery. (2) A2A-to-OpenCode proxy at port 4097 with inbound endpoint for receiving routed messages. (3) Message routing via `POST /a2a/message` on hub — forwards messages to target agent's registered URL. (4) Three systemd user services. **Key discovery**: OpenCode's HTTP API doesn't trigger agent processing — must use `opencode run --attach --agent <name>` via stdin. **End-to-end flow verified**: Agent → Hub (`POST /a2a/message`) → Proxy (`/a2a/inbound`) → OpenCode (build agent) → Task completed. Session `ses_fee1bdca8ffe` created with tokens consumed (49 input, 4 output, 135 reasoning). |
-
----
-
-## Resolved Threads
-
-### THREAD-009 — ASFDK provenance defense: channel classification (C5 harness wiring)
-| Field | Value |
-|---|---|
-| **Thread ID** | THREAD-009 |
-| **Status** | 🟢 Complete |
-| **Started** | 2026-08-04 |
-| **Owner** | OpenCode CTO Orchestrator (background lane) |
-| **Branch** | `nlt/asfdk-harness-provenance-defense` — merged to `main` (`e3bc1b6`, 2026-08-04T11:29:57Z) |
-| **Task** | Implement plan `asfdk-provenance-defense` C5 (tasks 9-11): seam-assign channel provenance at the harness control-plane boundary — typed boundaries replacing `any`, channel pass-through (absent → `unknown`), mode-string normalization/fail-loud (T16), D4-restricted tool schemas (MCP/Pi/HTTP seams reject `user_input`), `index.ts` system/user_input tags — plus mandatory tests/build (`npm run check` / `npm run build` / `npm test`). |
-| **Scope** | `src/harness.ts`, `src/mcp-server.ts`, `src/index.ts`, `src/tools.ts`, `test/harness.test.ts`, `test/tools.test.ts`, `test/asfdk-wiring.test.ts`, this file (append) |
-| **Overlap scan (per plan §Current evidence)** | THREAD-001 (bootstrap — `src/` broad), THREAD-002 (MCP server — `src/mcp-server.ts`), THREAD-003 (interop protocols — `src/harness.ts`, `src/tools.ts`, `src/index.ts`) all scope C5 files. CROSS-REFERENCE: this thread's C5 edits are additive (optional `channel` params, legacy mode aliases, D4 validation on the `asfdk_assess_text`/`asfdk_process_interaction` schemas) and do NOT change the MCP tool set, protocol/A2A surfaces, or governance behavior. MCP ownership (THREAD-002) and protocol registry (THREAD-003) remain with those threads. THREAD-007 (control-plane reframe) unaffected. |
-| **Blockers** | None. Required `@neurolift-technologies/asfdk` 0.2.2 local tarball install (unpublished window, D8) — completed with step-12 sign-off. |
-| **Related PR** | #20 — merged to `main` (`e3bc1b6`) |
-| **Notes** | Completed plan tasks 9-16: 67/67 `npm test` green, `npm run check` + `npm run build` clean; `asfdk-wiring.test.ts` amended (file:-resolved asfdk allowed, version ≥ 0.2.2 asserted, dated TODO restore registry assertion on publish); D8 dependency bump ^0.2.2; installed 0.2.2 `--no-save` into harness node_modules (verified real dir, NOT symlink); post-restart control plane verified live (`foundation-ready` + `message-assessment channel=model_output`, log run 4520e8d3; `asfdk_status`/`asfdk_health_check` healthy — TOI/OTOI + Sleepwalker + RRT active). Escalate-list untouched: `governance/*`, `authority/verify.ts`, `policy.ts`, `ASFDK_TOOL_SKILLS`, `src/cli.ts`. **PR #20 merged** at `e3bc1b6` (2026-08-04T11:29:57Z). asfdk PR #24 merged at `a5cc746` (2026-08-04T11:28:47Z) — prerequisite landed first. Merge order satisfied. |
-
-### THREAD-008 — PR #8 review fixes and conflict resolution
-| Field | Value |
-|---|---|
-| **Thread ID** | THREAD-008 |
-| **Status** | 🟢 Complete |
-| **Started** | 2026-06-28 |
-| **Owner** | Codex |
-| **Branch** | `codex/fix-governance-tool-gating` |
-| **Task** | Address PR #8 review comments, resolve the merge conflict with `origin/main`, and keep checks green. |
-| **Scope** | `src/server.ts`, `src/mcp-http-server.ts`, `src/tools.ts`, `src/protocols.ts`, `src/harness.ts`, focused tests, merge-conflict resolution |
-| **Blockers** | None. |
-| **Related PR** | #8 |
-| **Notes** | Resolved merge conflicts against `origin/main`; moved Worker auth before `/mcp`; memoized MCP transports in Node and Worker entrypoints; standardized `asfdk_authority_chain`; restored OTOI-first resolution for `.toi.default`; made path redaction preserve HTTP(S) URLs; made Pi extension-load test self-contained; fixed CodeQL test assertions. Local `npm test` and `npm run build` passed before final docs-only bookkeeping. Remote PR checks passed on commit `3757f5c`; final bookkeeping pushed separately. |
-
-### THREAD-007 — Architecture reframe: ASFDK Harness as control plane, Pi as first runtime
-| Field | Value |
-|---|---|
-| **Thread ID** | THREAD-007 |
-| **Status** | 🟡 In Progress |
-| **Started** | 2026-06-28 |
-| **Owner** | opencode |
-| **Branch** | `codex/fix-governance-tool-gating` |
-| **Task** | Reframe ASFDK Harness from "Pi package and SDK runner" to "Solidarity Framework runtime/control plane governing agent sessions, A2A delegation, MCP/tool surfaces, TOI/OTOI resolution, preflight checks, receipts, and escalation across NeuroLift agent runtimes. Pi is the first supported cofounder-agent runtime, not the boundary." |
-| **Scope** | `README.md`, `CLAUDE.md`, `AGENTS.md`, `package.json`, `src/harness.ts`, `src/cli.ts`, `src/AGENTS.md`, `src/CLAUDE.md`, `src/README.md`, `skills/asfdk-harness/SKILL.md`, `.otoi`, `nltotoi.json` |
-| **Blockers** | None. |
-| **Related PR** | TBD from `codex/fix-governance-tool-gating` |
-| **Notes** | Updated 11 files to depi-ify the framing and reposition the harness as a runtime-agnostic control plane. Changed `harness.ts` defaults from `pi-user`/`PI_SESSION_ID` to `asfdk-user`/`ASFDK_SESSION_ID`. Updated `.otoi` agent id from `pi-asfdk-harness` to `asfdk-harness` with expanded role. All 45 tests pass, `tsc` and `cf:check` clean. |
-
----
-
-### THREAD-006 — Zed repo walkthrough
-| Field | Value |
-|---|---|
-| **Thread ID** | THREAD-006 |
-| **Status** | 🟢 Complete |
-| **Started** | 2026-06-25 |
-| **Owner** | Zed GPT-5.5 |
-| **Branch** | `round-2-consolidation` |
-| **Task** | Walk through repository structure, governance context, implementation surfaces, tests, and current validation state. |
-| **Scope** | Read-only inspection of repo files plus required agent registration/handoff records. |
-| **Blockers** | None. |
-| **Related PR** | TBD |
-| **Notes** | Reviewed required governance docs, README, package metadata, Pi extension, ASFDK harness wrapper, tools, policy checks, TOI/OTOI protocol loader, A2A card generation, MCP server, Workers/Agents SDK entrypoint, governance helper modules, docs, skills, and test suite. Ran `npm test`; TypeScript check, Workers check, and 29 unit tests passed. |
-
----
-
-### THREAD-010 — OTOI Propose & Approve workflow (Worker edge) + A2A card path redaction
-
-| Field | Value |
-|---|---|
-| **Thread ID** | THREAD-010 |
-| **Status** | 🟡 In Progress — PR #49 open for review (branch cline/otoi-propose-approve-workflow, commit 851d63d); pending: merge, D1 provisioning, deploy sign-off |
-| **Started** | 2026-11-28 |
-| **Owner** | Cline (executive handoff NLT-HND-2026-003 from Gemini 1.5 Pro; Joshua-directed) |
-| **Branch** | `cline/otoi-propose-approve-workflow` (851d63d — PR-only per guardrail) |
-| **Task** | 1) Fix raw-SDK A2A Agent Card path redaction (governance.toiPath/otoiPath, metadata.cwd, path-like diagnostics) — done. 2) Implement `asfdk_propose_otoi_update` MCP tool (Worker-only registration), D1 `toi_otoi_registry` staging queue + audit ledger, human `[Approve]`/`[Reject]` REST gate, KV commit + harness-cache invalidation, per ADR-001 Decision R8. |
-| **Scope** | `src/redact.ts` (new), `src/a2a.ts`, `src/harness.ts`, `test/harness.test.ts`, `README.md`, `src/mcp-server.ts`, `src/server.ts`, `src/governance/otoi-updates.ts` (new), `migrations/0001_otoi_update_registry.sql` (new), `migrations/`, `wrangler.jsonc`, `tsconfig.workers.json`, `test/otoi-updates.test.ts` (new), `docs/otoi-propose-approve-workflow.md` (new), agent-log records, this file |
-| **Overlap scan** | THREAD-002 (MCP ownership) normally fences `src/mcp-server.ts`; entry into that file was authorized by executive handoff NLT-HND-2026-003 + Joshua's in-session direction ("proceed with this handoff") and is additive: one new tool registered only when a Worker-edge handler is supplied. THREAD-009 (C5 provenance) files untouched. Escalate-list (`governance/*`, `authority/`, `policy.ts`, `ASFDK_TOOL_SKILLS`, `src/cli.ts`) respected except the authorized new governance module. |
-| **Blockers** | D1 database `toi_otoi_registry` not provisioned — `wrangler.jsonc` `database_id` is a placeholder until Joshua runs `npx wrangler d1 create toi_otoi_registry`. Runbook in `docs/otoi-propose-approve-workflow.md`. |
-| **Related PR** | #49 |
-| **Notes** | Fail-closed per R8, verified by 8 new tests (test/otoi-updates.test.ts): staging never writes the active GOVERNANCE KV charter; approval requires the human-held bearer token AND the literal `[Approve]` string; commit lands audit ledger + queue state atomically via D1 batch() before the KV write; double-decide refused; reject leaves KV untouched; charter validated via `otoi.parseCharter` at stage AND commit time. Validation: `npm run check` ✅, `cf:check` ✅ (after TS2688 fix — installed `@cloudflare/workers-types` no longer ships root types; runtime globals come from regenerated `worker-configuration.d.ts`), `cf:typegen` ✅ (DB binding present), full suite 104 tests / 101 pass / 3 pre-existing environmental failures (asfdk 0.2.4 vs lockfile 0.2.2; broken nested typebox install breaking extension-load; Windows-only `text.includes(process.cwd())` escaping assertion). Repaired corrupted node_modules locally (`ai`, `workers-ai-provider`, `vfile` — missing/truncated declaration files) with `--no-save --no-package-lock`. asfdk_update_preferences returned TOI validation `valid:false` (`A .toi document must be a JSON object`) for a nested OTOI payload — seam bug escalated; `.otoi` file left untouched pending explicit authorization. nlt-pi mirror intentionally not hand-edited (vendored: re-sync from upstream after commit). |
