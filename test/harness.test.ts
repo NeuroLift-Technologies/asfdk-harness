@@ -113,6 +113,34 @@ test("redactPathInString preserves URLs while redacting filesystem paths", () =>
   );
 });
 
+test("redactPathInString redacts UNC paths, quoted paths with spaces, and single-component paths", () => {
+  const h = new AsfdkHarness({ mode: FoundationMode.UNIFIED });
+  // UNC paths (context.cwd / governance paths on Windows shares)
+  assert.equal(
+    h.redactPathInString("cwd \\\\fileserver\\share\\workspace\\.otoi"),
+    "cwd [REDACTED_PATH]",
+  );
+  // Quoted paths containing spaces are redacted in full (quotes preserved)
+  assert.equal(
+    h.redactPathInString("Failed at '/home/Jane Doe/.otoi'"),
+    "Failed at '[REDACTED_PATH]'",
+  );
+  assert.equal(
+    h.redactPathInString('Loaded "C:\\Users\\Jane Doe\\.otoi"'),
+    'Loaded "[REDACTED_PATH]"',
+  );
+  // Single-component absolute paths
+  assert.equal(h.redactPathInString("temp dir /tmp"), "temp dir [REDACTED_PATH]");
+  assert.equal(h.redactPathInString("scratch C:\\temp"), "scratch [REDACTED_PATH]");
+  // URLs still survive untouched
+  assert.equal(
+    h.redactPathInString("see https://example.com/a/b and http://x.io/"),
+    "see https://example.com/a/b and http://x.io/",
+  );
+  // Relative paths pass through unchanged
+  assert.equal(h.redactPathInString("open ./config/.otoi now"), "open ./config/.otoi now");
+});
+
 test("shutdown is idempotent (safe to call twice)", async () => {
   const h = new AsfdkHarness();
   await h.start();

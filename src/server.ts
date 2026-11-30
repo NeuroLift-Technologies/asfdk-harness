@@ -14,7 +14,24 @@ export { AsfdkGovernanceAgent } from "../agents/asfdk-governance/agent.js";
 
 const MCP_PATH = "/mcp";
 
-let mcpHarnessPromise: Promise<AsfdkHarness> | undefined;
+/**
+ * Bound on how long any isolate may serve the memoized harness without
+ * re-checking the governance KV keys. Local invalidation only covers the
+ * isolate that served the approval, and KV is eventually consistent, so every
+ * isolate revalidates at least this often — a committed charter converges
+ * fleet-wide within this window (plus KV propagation delay) even for isolates
+ * that never see the approval request.
+ */
+const HARNESS_REVALIDATION_INTERVAL_MS = 60_000;
+
+interface HarnessCacheEntry {
+  promise: Promise<AsfdkHarness>;
+  builtAt: number;
+  /** Governance content the harness was built from, for cross-isolate revalidation. */
+  content?: { toi: string | undefined; otoi: string | undefined };
+}
+
+let mcpHarnessCache: HarnessCacheEntry | undefined;
 
 function authorizeRequest(request: Request, env: Env): string | Response {
   const expectedToken = (env as Env & { ASFDK_API_TOKEN?: string }).ASFDK_API_TOKEN;
@@ -30,25 +47,57 @@ function authorizeRequest(request: Request, env: Env): string | Response {
   return presentedToken;
 }
 
+/** Resolve governance content: prefer KV-stored content (updatable without redeploy); fall back to secrets. */
+async function resolveGovernanceContent(
+  env: Env,
+): Promise<{ toi: string | undefined; otoi: string | undefined }> {
+  const extEnv = env as Env & { ASFDK_TOI_CONTENT?: string; ASFDK_OTOI_CONTENT?: string };
+  const [kvToi, kvOtoi] = await Promise.all([
+    (env as Env & { GOVERNANCE: KVNamespace }).GOVERNANCE.get("toi"),
+    (env as Env & { GOVERNANCE: KVNamespace }).GOVERNANCE.get("otoi"),
+  ]);
+  return { toi: kvToi ?? extEnv.ASFDK_TOI_CONTENT, otoi: kvOtoi ?? extEnv.ASFDK_OTOI_CONTENT };
+}
+
 async function getMcpHarness(env: Env): Promise<AsfdkHarness> {
-  if (!mcpHarnessPromise) {
-    mcpHarnessPromise = (async () => {
-      const extEnv = env as Env & { ASFDK_TOI_CONTENT?: string; ASFDK_OTOI_CONTENT?: string };
-      // Prefer KV-stored content (updatable without redeploy); fall back to secrets.
-      const [kvToi, kvOtoi] = await Promise.all([
-        (env as Env & { GOVERNANCE: KVNamespace }).GOVERNANCE.get("toi"),
-        (env as Env & { GOVERNANCE: KVNamespace }).GOVERNANCE.get("otoi"),
-      ]);
-      const harness = new AsfdkHarness({
-        toiContent: kvToi ?? extEnv.ASFDK_TOI_CONTENT,
-        otoiContent: kvOtoi ?? extEnv.ASFDK_OTOI_CONTENT,
-      });
-      await harness.start();
-      return harness;
-    })();
+  const cached = mcpHarnessCache;
+  if (cached) {
+    if (Date.now() - cached.builtAt < HARNESS_REVALIDATION_INTERVAL_MS) {
+      return cached.promise;
+    }
+    if (cached.content) {
+      // Bounded revalidation: re-read the charter keys and reuse the existing
+      // harness when nothing changed. Another isolate may have approved a
+      // commit; because KV propagation is eventually consistent, this recheck
+      // repeats every interval until the new content is observed.
+      const fresh = await resolveGovernanceContent(env).catch(() => undefined);
+      if (fresh && fresh.toi === cached.content.toi && fresh.otoi === cached.content.otoi) {
+        cached.builtAt = Date.now();
+        return cached.promise;
+      }
+    }
   }
 
-  return mcpHarnessPromise;
+  const build = (async () => {
+    const content = await resolveGovernanceContent(env);
+    const harness = new AsfdkHarness({
+      toiContent: content.toi,
+      otoiContent: content.otoi,
+    });
+    await harness.start();
+    return { harness, content };
+  })();
+  const entry: HarnessCacheEntry = { promise: build.then((b) => b.harness), builtAt: Date.now() };
+  void build
+    .then((b) => {
+      entry.content = b.content;
+    })
+    .catch(() => {
+      // Do not strand a failed build in the cache; the next request retries.
+      if (mcpHarnessCache === entry) mcpHarnessCache = undefined;
+    });
+  mcpHarnessCache = entry;
+  return entry.promise;
 }
 
 /**
@@ -65,9 +114,9 @@ function otoiUpdateStore(env: Env): OtoiUpdateStore {
   };
 }
 
-/** Drop the memoized harness so future requests re-read the charter after a commit. */
+/** Drop the memoized harness so future requests in this isolate re-read the charter after a commit. */
 function invalidateMcpHarnessCache(): void {
-  mcpHarnessPromise = undefined;
+  mcpHarnessCache = undefined;
 }
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
@@ -136,8 +185,9 @@ async function handleOtoiProposals(request: Request, env: Env): Promise<Response
       const decidedBy = typeof body.decided_by === "string" ? body.decided_by : undefined;
       const result = await decideOtoiUpdate(store, id, decision, confirmation, decidedBy);
       if (result.status === "committed") {
-        // Charter committed to KV — drop the memoized harness so subsequent
-        // requests resolve the new charter instead of the stale copy.
+        // Charter published to KV — drop the memoized harness so subsequent
+        // requests in this isolate resolve the new charter. Other isolates
+        // converge via the bounded revalidation in getMcpHarness().
         invalidateMcpHarnessCache();
       }
       return json(200, result);

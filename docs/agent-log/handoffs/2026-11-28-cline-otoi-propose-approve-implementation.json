@@ -84,7 +84,8 @@
       "node --import tsx --test test/otoi-updates.test.ts test/harness.test.ts — 27/27 pass (8 new Propose & Approve fail-closed tests + 2 new redaction tests)",
       "CLI-runner smoke: createA2AAgentCard with agentId=cline emits [REDACTED_PATH] in governance.toiPath/otoiPath and metadata.cwd"
     ],
-    "tests_passing": true,
+    "tests_passing": false,
+    "tests_passing_note": "false reflects the full-suite run (104 tests / 101 pass / 3 pre-existing environmental failures listed in tests_run); targeted PR-scope checks passed 27/27 (test/otoi-updates.test.ts + test/harness.test.ts).",
     "pr_url": "https://github.com/NeuroLift-Technologies/asfdk-harness/pull/49"
   }
 }

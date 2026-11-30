@@ -1,6 +1,9 @@
 // OTOI "Propose & Approve" workflow tests (NLT-HND-2026-003).
 // Proves the fail-closed properties required by ADR-001 Decision R8:
-// staging never writes the active charter; only an explicit [Approve] commits.
+// staging never writes the active charter; only an explicit [Approve] commits;
+// stale baseline snapshots are refused; the pending→decided UPDATE is an atomic
+// claim (a lost claim records/publishes nothing); and a failed KV publication
+// leaves a recoverable approved-unpublished state with an idempotent retry.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -15,10 +18,16 @@ import {
 
 class MemoryKV {
   store = new Map<string, string>();
+  /** Set to true to make the next put() throw once (simulated transient KV failure). */
+  failNextPut = false;
   async get(key: string): Promise<string | null> {
     return this.store.get(key) ?? null;
   }
   async put(key: string, value: string): Promise<void> {
+    if (this.failNextPut) {
+      this.failNextPut = false;
+      throw new Error("simulated transient KV failure");
+    }
     this.store.set(key, value);
   }
 }
@@ -26,29 +35,64 @@ class MemoryKV {
 function createTestDb() {
   const requests = new Map<string, Record<string, any>>();
   const ledger: Array<Record<string, any>> = [];
+  const activeState = new Map<string, { revision: string; updated_at: string }>();
+  const ok = (changes: number) => ({ success: true, meta: { changes } });
+  // Guard used by the claim batch: the ledger INSERT ... SELECT and the
+  // active-state advance land only when the claim wrote exactly this decision.
+  const claimedBy = (id: string, decidedAt: string, decidedBy: string) => {
+    const row = requests.get(id);
+    return !!row && row.status === "approved" && row.decided_at === decidedAt && row.decided_by === decidedBy;
+  };
   const exec = (sql: string, values: unknown[]): unknown => {
     if (sql.startsWith("INSERT INTO otoi_update_requests")) {
-      const [id, status, proposedBy, proposalJson, charterAfterJson, createdAt] = values as string[];
+      const [id, status, proposedBy, proposalJson, charterAfterJson, createdAt, baselineRevision] = values as string[];
       requests.set(id, {
         id, status, proposed_by: proposedBy, proposal_json: proposalJson,
-        charter_after_json: charterAfterJson, created_at: createdAt, decided_at: null, decided_by: null,
+        charter_after_json: charterAfterJson, created_at: createdAt, baseline_revision: baselineRevision,
+        decided_at: null, decided_by: null, published_at: null,
       });
-      return { success: true };
+      return ok(1);
+    }
+    if (sql.startsWith("INSERT INTO otoi_active_state")) {
+      const [id, revision, updatedAt] = values as string[];
+      if (activeState.has(id)) return ok(0); // ON CONFLICT(id) DO NOTHING
+      activeState.set(id, { revision, updated_at: updatedAt });
+      return ok(1);
     }
     if (sql.startsWith("INSERT INTO otoi_charter_ledger")) {
-      const [requestId, version, charterJson, appliedAt] = values as string[];
+      const [requestId, version, charterJson, appliedAt, guardId, guardDecidedAt, guardDecidedBy] = values as string[];
+      if (!claimedBy(guardId, guardDecidedAt, guardDecidedBy)) return ok(0);
       ledger.push({ request_id: requestId, version, charter_json: charterJson, applied_at: appliedAt });
-      return { success: true };
+      return ok(1);
+    }
+    if (sql.startsWith("UPDATE otoi_active_state")) {
+      const [revision, updatedAt, id, guardId, guardDecidedAt, guardDecidedBy] = values as string[];
+      if (!claimedBy(guardId, guardDecidedAt, guardDecidedBy)) return ok(0);
+      activeState.set(id, { revision, updated_at: updatedAt });
+      return ok(1);
+    }
+    if (sql.startsWith("UPDATE otoi_update_requests SET published_at")) {
+      const [publishedAt, id] = values as string[];
+      const row = requests.get(id);
+      if (!row || row.status !== "approved" || row.published_at !== null) return ok(0);
+      row.published_at = publishedAt;
+      return ok(1);
     }
     if (sql.startsWith("UPDATE otoi_update_requests")) {
-      const row = requests.get(String(values[2]));
-      if (!row) return { success: false };
-      row.status = sql.includes("approved") ? "approved" : "rejected";
-      row.decided_at = String(values[0]);
-      row.decided_by = String(values[1]);
-      return { success: true };
+      const status = /SET status = '(\w+)'/.exec(sql)?.[1] ?? "";
+      const [decidedAt, decidedBy, id] = values as string[];
+      const row = requests.get(id);
+      if (!row || row.status !== "pending") return ok(0); // WHERE ... AND status = 'pending'
+      if (sql.includes("baseline_revision = (SELECT revision FROM otoi_active_state")) {
+        const state = activeState.get(String(values[3]));
+        if (!state || row.baseline_revision !== state.revision) return ok(0); // stale baseline loses the claim
+      }
+      row.status = status;
+      row.decided_at = decidedAt;
+      row.decided_by = decidedBy;
+      return ok(1);
     }
-    return { success: true };
+    return ok(0);
   };
   const makeStmt = (sql: string, values: unknown[]) => ({
     sql,
@@ -56,6 +100,9 @@ function createTestDb() {
     bind: (...v: unknown[]) => makeStmt(sql, v),
     run: async () => exec(sql, values),
     first: async () => {
+      if (sql.startsWith("SELECT revision FROM otoi_active_state")) {
+        return activeState.get(String(values[0])) ?? null;
+      }
       if (!sql.startsWith("SELECT") || !sql.includes("WHERE id = ?")) return null;
       return requests.get(String(values[0])) ?? null;
     },
@@ -71,11 +118,10 @@ function createTestDb() {
   return {
     requests,
     ledger,
+    activeState,
     prepare: (sql: string) => makeStmt(sql, []),
-    batch: async (stmts: Array<{ sql: string; values: unknown[] }>) => {
-      stmts.forEach((s) => exec(s.sql, s.values));
-      return [];
-    },
+    batch: async (stmts: Array<{ sql: string; values: unknown[] }>) =>
+      stmts.map((s) => exec(s.sql, s.values)),
   };
 }
 
@@ -108,6 +154,7 @@ function makeStore(opts: { withActive?: boolean; fallback?: string } = {}) {
 }
 
 const CLINE = { id: "cline", role: "AI coding agent", modalities: ["code-editing"], affordances: ["read-files"] };
+const CODEX = { id: "codex", role: "AI review agent", modalities: ["text"], affordances: ["review"] };
 
 test("propose stages a pending request and does NOT write the active charter", async () => {
   const { store, db, kv } = makeStore();
@@ -164,6 +211,7 @@ test("explicit [Approve] commits the staged charter to the active registry", asy
   assert.equal(active.$otoi, "1.1.0");
   assert.equal(db.requests.get(id)?.status, "approved");
   assert.equal(db.requests.get(id)?.decided_by, "Joshua W. Dorsey, Sr.");
+  assert.ok(db.requests.get(id)?.published_at, "publication finalized after the KV put succeeded");
   assert.equal(db.ledger.length, 1, "audit ledger row appended");
   assert.equal(db.ledger[0]?.request_id, id);
 });
@@ -188,6 +236,105 @@ test("[Reject] marks the proposal rejected without touching the active charter",
   assert.equal(db.requests.get(id)?.status, "rejected");
   assert.equal(kv.store.get("otoi"), before, "rejection must not write KV");
   assert.equal(db.ledger.length, 0);
+});
+
+test("sequential approvals of same-baseline proposals: the stale snapshot is refused", async () => {
+  const { store, db, kv } = makeStore();
+  const a = await proposeOtoiUpdate(store, { agents: [CLINE], proposed_by: "agent-a" });
+  const b = await proposeOtoiUpdate(store, { agents: [CODEX], proposed_by: "agent-b" });
+  await decideOtoiUpdate(store, a.proposal_id, "approve", APPROVE_CONFIRMATION);
+  await assert.rejects(
+    () => decideOtoiUpdate(store, b.proposal_id, "approve", APPROVE_CONFIRMATION),
+    /stale/,
+    "second proposal was staged against the pre-A charter and must be refused",
+  );
+  assert.equal(db.requests.get(b.proposal_id)?.status, "pending", "stale proposal stays pending (fail-closed)");
+  assert.equal(db.ledger.length, 1, "no ledger row for the refused stale commit");
+  const active = JSON.parse(kv.store.get("otoi") ?? "{}");
+  assert.equal(JSON.stringify(active.agents).includes("codex"), false, "stale snapshot never published");
+});
+
+test("failed KV publication leaves a recoverable approved state; retry republishes without duplicating decision or ledger", async () => {
+  const { store, db, kv } = makeStore();
+  const before = kv.store.get("otoi");
+  const { proposal_id: id, version } = await proposeOtoiUpdate(store, { agents: [CLINE] });
+  kv.failNextPut = true;
+  await assert.rejects(
+    () => decideOtoiUpdate(store, id, "approve", APPROVE_CONFIRMATION, "Joshua W. Dorsey, Sr."),
+    /KV publication failed/,
+  );
+  assert.equal(db.requests.get(id)?.status, "approved", "decision claim survived the failed publication");
+  assert.equal(db.requests.get(id)?.published_at, null, "publication not finalized");
+  assert.equal(db.ledger.length, 1);
+  assert.equal(kv.store.get("otoi"), before, "active charter unchanged after failed publication");
+
+  const retry = await decideOtoiUpdate(store, id, "approve", APPROVE_CONFIRMATION);
+  assert.equal(retry.status, "committed");
+  assert.equal(retry.version, version);
+  assert.equal(retry.decided_by, "Joshua W. Dorsey, Sr.", "recovery reuses the original decision identity");
+  assert.equal(db.ledger.length, 1, "no duplicate ledger row on recovery");
+  assert.ok(db.requests.get(id)?.published_at, "publication finalized on retry");
+  const active = JSON.parse(kv.store.get("otoi") ?? "{}");
+  assert.equal(active.$otoi, "1.1.0");
+  assert.equal(JSON.stringify(active.agents).includes("cline"), true);
+
+  await assert.rejects(
+    () => decideOtoiUpdate(store, id, "approve", APPROVE_CONFIRMATION),
+    /already approved/,
+    "a fully published proposal cannot be decided again",
+  );
+});
+
+test("a lost decision claim publishes nothing (concurrent decision wins)", async () => {
+  const { store, db, kv } = makeStore();
+  const before = kv.store.get("otoi");
+  const { proposal_id: id } = await proposeOtoiUpdate(store, { agents: [CLINE] });
+  // Simulate a concurrent decision winning the claim between the row read and
+  // the batch: every claim-batch statement affects 0 rows.
+  const conflicted = {
+    ...store,
+    db: {
+      ...db,
+      batch: async (stmts: Array<{ sql: string; values: unknown[] }>) =>
+        stmts.map(() => ({ success: true, meta: { changes: 0 } })),
+    },
+  } as unknown as OtoiUpdateStore;
+  await assert.rejects(
+    () => decideOtoiUpdate(conflicted, id, "approve", APPROVE_CONFIRMATION),
+    /concurrently decided|stale/,
+  );
+  assert.equal(db.ledger.length, 0, "no ledger row without a successful claim");
+  assert.equal(kv.store.get("otoi"), before, "no publication without a successful claim");
+  assert.equal(db.requests.get(id)?.status, "pending");
+});
+
+test("reject checks its claim: a concurrently decided proposal is not reported as rejected", async () => {
+  const { store, db } = makeStore();
+  const { proposal_id: id } = await proposeOtoiUpdate(store, { agents: [CLINE] });
+  const conflicted = {
+    ...store,
+    db: {
+      ...db,
+      prepare: (sql: string) => {
+        // Wrap bind() too: decide chains prepare(...).bind(...).run(), and the
+        // override must survive binding to simulate the lost claim.
+        const wrap = (stmt: ReturnType<typeof db.prepare>): typeof stmt =>
+          sql.startsWith("UPDATE otoi_update_requests SET status")
+            ? {
+                ...stmt,
+                bind: (...v: unknown[]) => wrap(stmt.bind(...v)),
+                run: async () => ({ success: true, meta: { changes: 0 } }),
+              }
+            : stmt;
+        return wrap(db.prepare(sql));
+      },
+    },
+  } as unknown as OtoiUpdateStore;
+  await assert.rejects(
+    () => decideOtoiUpdate(conflicted, id, "reject", REJECT_CONFIRMATION),
+    /concurrently decided/,
+  );
+  assert.equal(db.requests.get(id)?.status, "pending", "row untouched when the claim loses");
 });
 
 test("mergeAgentProposals bumps versions, upserts by id, and clones", () => {

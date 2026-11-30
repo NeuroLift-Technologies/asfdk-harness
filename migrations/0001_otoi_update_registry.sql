@@ -10,13 +10,32 @@ CREATE TABLE IF NOT EXISTS otoi_update_requests (
   proposed_by TEXT NOT NULL DEFAULT 'unknown-agent',
   proposal_json TEXT NOT NULL,
   charter_after_json TEXT NOT NULL,
+  -- SHA-256 of the active charter this proposal was staged against. Approval
+  -- refuses the commit when the tracked active revision has moved on (stale
+  -- snapshots must be rebuilt and re-reviewed).
+  baseline_revision TEXT NOT NULL,
   created_at TEXT NOT NULL,
   decided_at TEXT,
-  decided_by TEXT
+  decided_by TEXT,
+  -- Set only after the approved charter was successfully published to the
+  -- GOVERNANCE KV "otoi" key. status='approved' AND published_at IS NULL is the
+  -- recoverable "approved, publication pending" state: re-running the same
+  -- approve republishes idempotently (no duplicate decision or ledger row).
+  published_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_otoi_update_requests_status
   ON otoi_update_requests (status, created_at);
+
+-- Singleton ('otoi') tracker of the committed active-charter revision. Seeded by
+-- the first proposal (ON CONFLICT DO NOTHING) and advanced inside the atomic
+-- approval claim batch, so D1's write lock serializes commits and stale
+-- baselines lose the claim.
+CREATE TABLE IF NOT EXISTS otoi_active_state (
+  id TEXT PRIMARY KEY,
+  revision TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS otoi_charter_ledger (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,

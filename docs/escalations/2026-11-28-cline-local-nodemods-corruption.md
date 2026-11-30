@@ -20,7 +20,7 @@ Agents building on this machine operated against a partially corrupt dependency 
 `npm install ai workers-ai-provider --no-save --no-package-lock --legacy-peer-deps` plus a targeted delete/reinstall for `workers-ai-provider` and `vfile`. After repairs: `npm run cf:check` green; the full suite returned to 104 tests / 101 pass with the same 3 machine-specific failures (asfdk drift persists until the lockfile refresh lands; Windows-only escaping assertion; see PR #49 Tests section).
 
 ## Recommendation
-After the Wave-1 dependency PR merges (re-syncs the lockfile to current in-range patched versions), run a clean `npm ci` on every machine using this repo, and resolve the `agents@0.20.1` ↔ `@cloudflare/codemode` peer knot (THREAD-011) so `--legacy-peer-deps` stops being required for all installs.
+After the Wave-1 dependency PR merges (re-syncs the lockfile to current in-range patched versions), run a clean `npm ci --legacy-peer-deps` on every machine using this repo — the unflagged `npm ci` still fails on the `agents@0.20.1` ↔ `@cloudflare/codemode` peer conflict if Wave-1 lands before THREAD-011, so the `--legacy-peer-deps` flag is the interim step until that peer knot is resolved (THREAD-011) and strict resolution works again.
 
 ## Outcome
 Environment repaired far enough to honestly validate PR #49; systemic drift remains open and tracked via the dependency wave.

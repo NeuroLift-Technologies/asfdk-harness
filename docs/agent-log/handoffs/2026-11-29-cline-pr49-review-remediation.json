@@ -1,0 +1,66 @@
+{
+  "artifact_metadata": {
+    "document_type": "Handoff",
+    "document_id": "NLT-HND-2026-005",
+    "timestamp": "2026-11-29T00:00:00Z",
+    "version": "v1.0.0",
+    "version_notes": "PR #49 automated-review remediation: stale-baseline refusal, atomic decision claim, recoverable KV publication, cross-isolate harness revalidation, redaction hardening. Approval-credential-separation findings skipped per Joshua's direction.",
+    "status": "Complete — remediation committed to PR #49 branch for Joshua's review",
+    "classification": "Internal",
+    "human_collaborator": "Joshua W. Dorsey, Sr.",
+    "interaction_type": "Collaborative Handoff (review remediation)",
+    "agent_lineage": [
+      { "name": "Cline", "version": "Cline coding agent", "role": "Review remediation, validation, and handoff authoring" }
+    ],
+    "handoff_chain": {
+      "origin": { "agent": "Cline", "document_id": "NLT-HND-2026-004" },
+      "destination": { "agent": "Joshua W. Dorsey, Sr.", "reason": "Human authority: merge, D1 provisioning, deploy sign-off" },
+      "chain_position": "remediation of 2 of 2",
+      "full_chain": ["Gemini 1.5 Pro — (Complete)", "Cline — (Complete)", "Cline review remediation — (Complete)"]
+    },
+    "related_documents": ["NLT-HND-2026-003", "NLT-HND-2026-004", "NLT-ADR-2026-001", "docs/otoi-propose-approve-workflow.md"],
+    "otoi_compliance": {
+      "referral_protocol": "Transparent and logged",
+      "context_sharing_mode": "Selective",
+      "context_filters": ["relevance", "privacy", "task scope"],
+      "thread_preservation": true,
+      "pr_only_workflow_honored": "Remediation delivered on the existing PR #49 branch (cline/otoi-propose-approve-workflow) at Joshua's explicit request; approval-credential-separation reviewer findings skipped per Joshua's in-session direction"
+    }
+  },
+  "handoff_record": {
+    "session_id": "2026-11-29-cline-pr49-review-remediation",
+    "agent_name": "Cline",
+    "date": "2026-11-29",
+    "timestamp": "2026-11-29T00:00:00Z",
+    "otoi_version": "ORG-DEV-OTOI-1.0.4",
+    "repo": "NeuroLift-Technologies/asfdk-harness",
+    "branch": "cline/otoi-propose-approve-workflow",
+    "work_completed": [
+      "Codex P1 'Reject stale charter snapshots': proposals now persist baseline_revision (SHA-256 of the normalized active charter) and a new otoi_active_state singleton tracks the committed revision; the approval claim UPDATE only flips pending→approved while the baseline still matches, so same-baseline sequential approvals lose the earlier committed change no longer — the stale proposal stays pending until rebuilt and re-reviewed.",
+      "Codex P1 'Make failed KV commits recoverable': new published_at column; approved-but-unpublished is a durable recoverable state — the same approve call republishes idempotently (no second decision, no duplicate ledger row), and refuses to republish over a newer committed revision.",
+      "Codex P1 'Require an atomic decision claim': the pending→decided UPDATE is the claim; the ledger INSERT ... SELECT and the otoi_active_state advance ride the same D1 batch guarded on the claim; all three meta.changes are verified, the reject path checks its claim too, and a lost claim records/publishes nothing (concurrent/stale conflict errors).",
+      "CodeRabbit src/server.ts:70 cross-isolate cache staleness: memoized harness now revalidates against governance KV every 60s (content comparison, rebuild only on change) in addition to local invalidation on commit.",
+      "CodeRabbit src/redact.ts findings: UNC path detection in isAbsoluteLocalPath/redactPathsInText; quoted paths containing spaces redacted in full (quotes preserved); single-component absolute paths (/tmp, C:\\tmp) covered; URL preservation and relative-path passthrough verified by tests.",
+      "Docs: handoff tests_passing corrected to false (full-suite truth, targeted 27/27 retained in tests_run); nodemods-corruption escalation recommends npm ci --legacy-peer-deps as the interim step until THREAD-011; workflow spec and active-threads Notes updated to the final commit/recovery semantics; THREAD-016 renumbering (earlier THREAD-010 collision) confirmed already fixed in b78fa80.",
+      "SKIPPED per Joshua's explicit direction (2026-11-29): the two approval-credential-separation findings (CodeRabbit src/server.ts:137 and docs/active-threads.md:25) — single human-held bearer-token gate retained."
+    ],
+    "files_modified": [
+      "src/governance/otoi-updates.ts", "src/server.ts", "src/redact.ts", "src/mcp-server.ts (tool description only)",
+      "migrations/0001_otoi_update_registry.sql (baseline_revision, published_at, otoi_active_state)",
+      "test/otoi-updates.test.ts (12 tests: +stale refusal, +KV-failure recovery, +lost-claim approve, +lost-claim reject)",
+      "test/harness.test.ts (+UNC/quoted/single-component redaction cases)",
+      "docs/otoi-propose-approve-workflow.md", "docs/active-threads.md",
+      "docs/agent-log/handoffs/2026-11-28-cline-otoi-propose-approve-implementation.json",
+      "docs/escalations/2026-11-28-cline-local-nodemods-corruption.md"
+    ],
+    "tests_run": [
+      "npm run check (tsc --noEmit) — PASS",
+      "npm run cf:typegen + npm run cf:check (tsc -p tsconfig.workers.json --noEmit) — PASS",
+      "node --import tsx --test test/otoi-updates.test.ts test/harness.test.ts — 32/32 PASS",
+      "node --import tsx --test test/*.test.ts — 96 tests / 93 pass / 3 fail (identical pre-existing environmental set: asfdk 0.2.4 vs lockfile 0.2.2 tarball test; broken nested typebox extension-load; Windows-only protocol_status cwd escaping assertion)"
+    ],
+    "tests_passing": false,
+    "tests_passing_note": "false reflects the full suite (3 pre-existing environmental failures, unchanged from base); all PR-scope checks pass.",
+    "pr_url": "https://github.com/NeuroLift-Technologies/asfdk-harness/pull/49"
+  }
+}

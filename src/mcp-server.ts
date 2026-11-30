@@ -760,7 +760,8 @@ How the Propose & Approve workflow works:
 3. Returns "pending_human_approval" plus the exact approve/reject commands.
 4. ONLY a human holding the API token can approve via the gated REST endpoint with
    the literal confirmation "[Approve]"; the commit then writes the charter to the
-   active GOVERNANCE KV registry and appends an audit ledger row.
+   active GOVERNANCE KV registry and appends an audit ledger row. Approvals of
+   stale proposals (charter changed since staging) are refused.
 
 Fail-closed: if staging fails, nothing is stored and the active charter is
 untouched. An unapproved proposal cannot bypass the queue.`,

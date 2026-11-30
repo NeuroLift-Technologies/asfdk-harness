@@ -29,23 +29,27 @@ Lets any generative AI assistant propose additions to the OTOI ecosystem (charte
 
 - **Active charter store:** `GOVERNANCE` KV namespace, key `"otoi"` (unchanged — updatable without redeploy).
 - **Staging queue + audit ledger:** D1 database `toi_otoi_registry` (binding `DB`), Migration `migrations/0001_otoi_update_registry.sql`:
-  - `otoi_update_requests`: `id, status ('pending'|'approved'|'rejected'), proposed_by, proposal_json, charter_after_json, created_at, decided_at, decided_by`
+  - `otoi_update_requests`: `id, status ('pending'|'approved'|'rejected'), proposed_by, proposal_json, charter_after_json, baseline_revision, created_at, decided_at, decided_by, published_at`
   - `otoi_charter_ledger`: `seq, request_id, version, charter_json, applied_at`
+  - `otoi_active_state`: singleton (`'otoi'`) tracker of the committed charter revision (`revision` = SHA-256 of the normalized charter JSON). Seeded by the first proposal (`ON CONFLICT DO NOTHING`), advanced inside the atomic approval batch.
 - **MCP tool:** `asfdk_propose_otoi_update` — registered ONLY on the Worker edge (`createMcpServer(harness, workerTools)`), never on local stdio/HTTP.
-- **Human gate (REST, behind the same bearer-token gate as `/mcp`):**
+- **Human gate (REST, behind the bearer-token gate as `/mcp`):**
   - `GET /governance/otoi/proposals` — list staged proposals
   - `GET /governance/otoi/proposals/{id}` — proposal status
   - `POST /governance/otoi/proposals/{id}/approve` — body `{"confirmation": "[Approve]", "decided_by": "..."}` REQUIRED
   - `POST /governance/otoi/proposals/{id}/reject` — body `{"confirmation": "[Reject]"}`
-- **Commit:** on `[Approve]`, ledger + queue state land via a D1 `batch()` (atomic), then the charter is written to KV `"otoi"` and the memoized MCP harness cache is dropped so the next request resolves the new charter.
+- **Commit:** on `[Approve]`, a single D1 `batch()` (one transaction) atomically claims the pending proposal (`pending→approved`, only while its `baseline_revision` still matches `otoi_active_state.revision` — stale snapshots lose the claim), appends the ledger row guarded on the claim, and advances the tracked revision. The charter is then published to KV `"otoi"` and `published_at` is set. If the KV publish fails, the proposal remains `approved` with `published_at` unset — a recoverable state: re-running the same approve republishes the already-approved payload idempotently (no second decision, no duplicate ledger row). On success the memoized MCP harness cache is dropped (this isolate), and every other isolate converges via bounded revalidation (60s TTL + KV content comparison in `getMcpHarness`).
 
 ## Fail-closed properties (tested in `test/otoi-updates.test.ts`)
 
 1. Proposing never writes KV — staging only.
-2. Validation (`otoi.parseCharter` via the SDK) runs BEFORE staging and again at commit time (tamper defense).
+2. Validation (`otoi.parseCharter` via the SDK) runs BEFORE staging and again at decision time (tamper defense).
 3. Approval requires the human-held bearer token AND the literal `"[Approve]"` string.
 4. No baseline charter (KV + secret both absent) → proposal refused.
 5. Already-decided or unknown proposals cannot be decided twice.
+6. Stale proposals (active charter changed since staging) are refused — the baseline revision check rides inside the atomic claim; the proposal stays pending until rebuilt and re-reviewed.
+7. The pending→decided UPDATE is the atomic claim: a lost claim (concurrent decision) records no ledger row and publishes nothing; the reject path checks its claim too.
+8. A failed KV publication leaves the proposal recoverable (`approved`, `published_at` unset); the same approve call retries publication without duplicating the decision or ledger entry, and refuses to republish if a newer charter revision committed in the meantime.
 
 ## Runbook (Joshua — human sign-off required to deploy)
 
