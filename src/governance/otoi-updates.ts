@@ -145,23 +145,34 @@ export function mergeAgentProposals(
   };
 }
 
-async function resolveActiveCharter(store: OtoiUpdateStore): Promise<Record<string, unknown>> {
+async function resolveActiveCharter(
+  store: OtoiUpdateStore,
+  operation: "propose" | "decide" = "propose",
+): Promise<Record<string, unknown>> {
   const content = (await store.kv.get(OTOI_KV_KEY)) ?? store.fallbackOtoi;
   if (!content) {
     throw new Error(
-      "[propose] No active OTOI charter available (GOVERNANCE KV key 'otoi' and ASFDK_OTOI_CONTENT are both absent) — refusing to propose against an unknown baseline.",
+      `[${operation}] No active OTOI charter available (GOVERNANCE KV key 'otoi' and ASFDK_OTOI_CONTENT are both absent) — refusing to proceed against an unknown baseline.`,
     );
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(content);
   } catch {
-    throw new Error("[propose] Active charter is not valid JSON — refusing to propose.");
+    throw new Error(`[${operation}] Active charter is not valid JSON — refusing to proceed.`);
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("[propose] Active charter must be a JSON object.");
+    throw new Error(`[${operation}] Active charter must be a JSON object.`);
   }
   return { ...(parsed as Record<string, unknown>) };
+}
+
+async function resolveActiveCharterRevision(
+  store: OtoiUpdateStore,
+  operation: "propose" | "decide" = "decide",
+): Promise<string> {
+  const active = await resolveActiveCharter(store, operation);
+  return charterRevision(JSON.stringify(active, null, 2));
 }
 
 /**
@@ -259,13 +270,54 @@ export async function listOtoiUpdates(store: OtoiUpdateStore, limit = 50): Promi
 }
 
 const DEFAULT_DECIDED_BY = "human (API token holder)";
+const PUBLICATION_LEASE_ID = "otoi";
 
-/** Re-validate the staged charter JSON at decision time (tamper/drift defense). */
-async function parseStagedCharter(charterAfterJson: string): Promise<{
+/** KV changed, but D1 did not record publication; the Worker must invalidate its cache. */
+export class OtoiPublicationFinalizationError extends Error {
+  readonly proposalId: string;
+
+  constructor(proposalId: string, cause: unknown) {
+    super(
+      `[decide] Proposal ${proposalId} was published to GOVERNANCE KV, but recording publication failed (${cause instanceof Error ? cause.message : String(cause)}). The active charter has changed; retry the same approve call to finish recording publication.`,
+    );
+    this.name = "OtoiPublicationFinalizationError";
+    this.proposalId = proposalId;
+  }
+}
+
+/**
+ * Acquire the cross-isolate publication lease. It deliberately has no automatic
+ * expiry or same-owner reentry: either could let a second invocation release the
+ * lease while the original KV write is still in flight. Ordinary failures release
+ * in finally, so retries work; an interrupted lease requires human reconciliation.
+ */
+async function acquirePublicationLease(store: OtoiUpdateStore, proposalId: string): Promise<void> {
+  const result = await store.db
+    .prepare("INSERT INTO otoi_publication_lease (id, owner, acquired_at) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING")
+    .bind(PUBLICATION_LEASE_ID, proposalId, new Date().toISOString())
+    .run();
+  if ((result.meta?.changes ?? 0) !== 1) {
+    throw new Error(
+      `[decide] Another proposal is publishing (or an interrupted lease requires recovery). Proposal ${proposalId} started no new decision or KV write; retry after the active publication finishes.`,
+    );
+  }
+}
+
+async function releasePublicationLease(store: OtoiUpdateStore, proposalId: string): Promise<void> {
+  await store.db
+    .prepare("DELETE FROM otoi_publication_lease WHERE id = ? AND owner = ?")
+    .bind(PUBLICATION_LEASE_ID, proposalId)
+    .run();
+}
+
+interface StagedCharter {
   charterAfterJson: string;
   version: string | undefined;
   revision: string;
-}> {
+}
+
+/** Re-validate the staged charter JSON at decision time (tamper/drift defense). */
+async function parseStagedCharter(charterAfterJson: string): Promise<StagedCharter> {
   let charterAfter: Record<string, unknown>;
   try {
     charterAfter = JSON.parse(charterAfterJson) as Record<string, unknown>;
@@ -282,6 +334,56 @@ async function parseStagedCharter(charterAfterJson: string): Promise<{
   };
 }
 
+/** Publish and finalize while the caller holds the proposal's publication lease. */
+async function publishApprovedCharter(
+  store: OtoiUpdateStore,
+  proposalId: string,
+  staged: StagedCharter,
+  decidedAt: string,
+  decidedBy: string,
+  liveRevision: string,
+): Promise<OtoiDecisionResult> {
+  if (liveRevision !== staged.revision) {
+    try {
+      await store.kv.put(OTOI_KV_KEY, staged.charterAfterJson);
+    } catch (error) {
+      throw new Error(
+        `[decide] Proposal ${proposalId} was approved and recorded, but KV publication failed (${error instanceof Error ? error.message : String(error)}). The proposal remains 'approved' (unpublished) — retry the same approve call to complete publication.`,
+      );
+    }
+  }
+
+  let publishedAt = new Date().toISOString();
+  try {
+    const finalized = await store.db
+      .prepare(
+        "UPDATE otoi_update_requests SET published_at = ? WHERE id = ? AND status = 'approved' AND published_at IS NULL",
+      )
+      .bind(publishedAt, proposalId)
+      .run();
+    if ((finalized.meta?.changes ?? 0) !== 1) {
+      // A concurrent retry of the same proposal may have finalized already.
+      const current = await store.db
+        .prepare("SELECT published_at FROM otoi_update_requests WHERE id = ? AND status = 'approved'")
+        .bind(proposalId)
+        .first<{ published_at: string | null }>();
+      if (!current?.published_at) throw new Error("D1 publication finalization affected 0 rows");
+      publishedAt = current.published_at;
+    }
+  } catch (error) {
+    throw new OtoiPublicationFinalizationError(proposalId, error);
+  }
+
+  return {
+    status: "committed",
+    proposal_id: proposalId,
+    version: staged.version,
+    applied_at: publishedAt,
+    decided_at: decidedAt,
+    decided_by: decidedBy,
+  };
+}
+
 /**
  * Human decision gate. Requires the exact confirmation token (callers must also
  * enforce human authentication — the Worker route is behind the bearer-token
@@ -291,14 +393,14 @@ async function parseStagedCharter(charterAfterJson: string): Promise<{
  * - The pending→decided UPDATE is the atomic claim; an affected-row count other
  *   than 1 means a concurrent decision won, and nothing is recorded or
  *   published here.
- * - Approvals claim only when the proposal's baseline revision still matches
- *   the tracked active-charter revision — stale snapshots are refused until
- *   rebuilt and re-reviewed by a human.
+ * - Approval and recovery share a non-expiring cross-isolate publication lease;
+ *   no competing or same-proposal invocation can overtake an in-flight KV put.
+ * - Approvals require the proposal baseline to match both live KV and the tracked
+ *   revision — direct KV edits and stale snapshots are refused until re-reviewed.
  * - The audit ledger row and the tracked-revision advance ride the same D1
- *   batch (one transaction), guarded so they land only when the claim did.
- * - The KV publication happens after the claim; if it fails, the proposal stays
- *   "approved" with "published_at" unset — a recoverable state the same approve
- *   call republishes idempotently (no second decision, no duplicate ledger row).
+ *   batch (one transaction), guarded by the claim and UNIQUE(request_id).
+ * - If KV publication fails, the proposal stays "approved" with "published_at"
+ *   unset — the same approve retries after the failed invocation releases its lease.
  */
 export async function decideOtoiUpdate(
   store: OtoiUpdateStore,
@@ -331,45 +433,43 @@ export async function decideOtoiUpdate(
     throw new Error(`[decide] Proposal ${proposalId} not found.`);
   }
 
-  // Recovery path: a previous approve claimed the decision and recorded the
-  // ledger row, but the KV publication failed. The proposal stays recoverable
-  // via the same approve call; republishing reuses the already-approved payload
-  // — no new decision, no duplicate ledger entry.
+  // Recovery uses the same non-expiring lease as a new approval. No newer
+  // publication can pass its revision check and race this KV write.
   if (row.status === "approved" && !row.published_at) {
     if (decision !== "approve") {
       throw new Error(
         `[decide] Proposal ${proposalId} is already approved (publication pending) — refusing to reject a decided proposal. Retry the approve call to complete publication.`,
       );
     }
-    const staged = await parseStagedCharter(row.charter_after_json);
-    // If a newer proposal committed after this one's publication failed, the
-    // tracked revision moved on; republishing this payload would silently
-    // revert the newer charter, so refuse instead.
-    const state = await store.db
-      .prepare("SELECT revision FROM otoi_active_state WHERE id = ?")
-      .bind(ACTIVE_STATE_ID)
-      .first<{ revision: string }>();
-    if (state?.revision !== staged.revision) {
-      throw new Error(
-        `[decide] Proposal ${proposalId} cannot be published: a newer charter revision was committed after its publication failed. The active charter is unchanged; re-propose this update against the current charter.`,
+    await acquirePublicationLease(store, proposalId);
+    try {
+      const staged = await parseStagedCharter(row.charter_after_json);
+      const state = await store.db
+        .prepare("SELECT revision FROM otoi_active_state WHERE id = ?")
+        .bind(ACTIVE_STATE_ID)
+        .first<{ revision: string }>();
+      if (state?.revision !== staged.revision) {
+        throw new Error(
+          `[decide] Proposal ${proposalId} cannot be published: a newer charter revision was committed after its publication failed. The active charter is unchanged; re-propose this update against the current charter.`,
+        );
+      }
+      const liveRevision = await resolveActiveCharterRevision(store);
+      if (liveRevision !== row.baseline_revision && liveRevision !== staged.revision) {
+        throw new Error(
+          `[decide] Proposal ${proposalId} cannot be published: the live active charter changed independently after staging. Refusing to overwrite it; re-propose against the current charter.`,
+        );
+      }
+      return await publishApprovedCharter(
+        store,
+        proposalId,
+        staged,
+        row.decided_at ?? new Date().toISOString(),
+        row.decided_by?.trim() || decidedByInput?.trim() || DEFAULT_DECIDED_BY,
+        liveRevision,
       );
+    } finally {
+      await releasePublicationLease(store, proposalId);
     }
-    await store.kv.put(OTOI_KV_KEY, staged.charterAfterJson);
-    const publishedAt = new Date().toISOString();
-    await store.db
-      .prepare(
-        "UPDATE otoi_update_requests SET published_at = ? WHERE id = ? AND status = 'approved' AND published_at IS NULL",
-      )
-      .bind(publishedAt, proposalId)
-      .run();
-    return {
-      status: "committed",
-      proposal_id: proposalId,
-      version: staged.version,
-      applied_at: publishedAt,
-      decided_at: row.decided_at ?? publishedAt,
-      decided_by: row.decided_by?.trim() || decidedByInput?.trim() || DEFAULT_DECIDED_BY,
-    };
   }
 
   if (row.status !== "pending") {
@@ -405,73 +505,71 @@ export async function decideOtoiUpdate(
     );
   }
 
-  // Atomic decision claim, serialized under D1's write lock (single transaction):
-  // 1. the claim flips pending→approved ONLY while the stored baseline revision
-  //    still matches the tracked active-charter revision (stale snapshots lose);
-  // 2. the ledger INSERT ... SELECT lands only if the claim won (guarded on the
-  //    exact status/decided_at/decided_by the claim wrote);
-  // 3. the tracked revision advances to the committed charter under the same guard.
-  // Any statement affecting ≠ 1 row means a concurrent decision won or the
-  // baseline went stale — nothing is published here.
-  const [claim, ledger, revision] = await store.db.batch([
-    store.db
-      .prepare(
-        "UPDATE otoi_update_requests SET status = 'approved', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'pending' AND baseline_revision = (SELECT revision FROM otoi_active_state WHERE id = ?)",
-      )
-      .bind(decidedAt, decidedBy, proposalId, ACTIVE_STATE_ID),
-    store.db
-      .prepare(
-        "INSERT INTO otoi_charter_ledger (request_id, version, charter_json, applied_at) SELECT ?, ?, ?, ? FROM otoi_update_requests WHERE id = ? AND status = 'approved' AND decided_at = ? AND decided_by = ?",
-      )
-      .bind(proposalId, staged.version ?? "", staged.charterAfterJson, decidedAt, proposalId, decidedAt, decidedBy),
-    store.db
-      .prepare(
-        "UPDATE otoi_active_state SET revision = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM otoi_update_requests WHERE id = ? AND status = 'approved' AND decided_at = ? AND decided_by = ?)",
-      )
-      .bind(staged.revision, decidedAt, ACTIVE_STATE_ID, proposalId, decidedAt, decidedBy),
-  ]);
-  const claimed = (claim?.meta?.changes ?? 0) === 1;
-  if (!claimed || (ledger?.meta?.changes ?? 0) !== 1 || (revision?.meta?.changes ?? 0) !== 1) {
-    const current = await store.db
-      .prepare("SELECT status FROM otoi_update_requests WHERE id = ?")
-      .bind(proposalId)
-      .first<{ status: string }>();
-    if (!claimed && current && current.status !== "pending") {
+  await acquirePublicationLease(store, proposalId);
+  try {
+    // Finish an older approved-unpublished proposal before advancing another
+    // revision; otherwise its recovery would become permanently stranded.
+    const unpublished = await store.db
+      .prepare("SELECT id FROM otoi_update_requests WHERE status = 'approved' AND published_at IS NULL LIMIT 1")
+      .first<{ id: string }>();
+    if (unpublished) {
       throw new Error(
-        `[decide] Proposal ${proposalId} was concurrently decided (${current.status}) by another request — no change was applied.`,
+        `[decide] Approved proposal ${unpublished.id} still requires publication recovery. Proposal ${proposalId} was not decided; retry proposal ${unpublished.id} first.`,
       );
     }
-    throw new Error(
-      `[decide] Proposal ${proposalId} is stale: the active charter changed since this proposal was staged. The stale snapshot must be rebuilt and re-reviewed — re-propose against the current charter. No change was applied.`,
-    );
-  }
 
-  // KV publication is the final step. If it fails, the proposal stays
-  // "approved" with published_at unset — the same approve call retries the
-  // publication idempotently (no duplicate decision or ledger row).
-  try {
-    await store.kv.put(OTOI_KV_KEY, staged.charterAfterJson);
-  } catch (error) {
-    throw new Error(
-      `[decide] Proposal ${proposalId} was approved and recorded, but KV publication failed (${
-        error instanceof Error ? error.message : String(error)
-      }). The proposal remains 'approved' (unpublished) — retry the same approve call to complete publication.`,
-    );
-  }
-  const publishedAt = new Date().toISOString();
-  await store.db
-    .prepare(
-      "UPDATE otoi_update_requests SET published_at = ? WHERE id = ? AND status = 'approved' AND published_at IS NULL",
-    )
-    .bind(publishedAt, proposalId)
-    .run();
+    // Check the live KV charter as well as the D1 tracker. Direct KV edits are
+    // reconciled for fresh proposals only under this lease, with no recovery pending.
+    const liveRevision = await resolveActiveCharterRevision(store);
+    if (row.baseline_revision !== liveRevision) {
+      throw new Error(
+        `[decide] Proposal ${proposalId} is stale: the live active charter changed since this proposal was staged. Rebuild and re-review it against the current charter. No change was applied.`,
+      );
+    }
+    await store.db
+      .prepare(
+        "INSERT INTO otoi_active_state (id, revision, updated_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET revision = excluded.revision, updated_at = excluded.updated_at WHERE otoi_active_state.revision <> excluded.revision",
+      )
+      .bind(ACTIVE_STATE_ID, liveRevision, decidedAt)
+      .run();
 
-  return {
-    status: "committed",
-    proposal_id: proposalId,
-    version: staged.version,
-    applied_at: publishedAt,
-    decided_at: decidedAt,
-    decided_by: decidedBy,
-  };
+    // The conditional UPDATE remains the atomic claim. UNIQUE(request_id) makes
+    // a same-tuple concurrent batch roll back instead of adding a second audit row.
+    const [claim, ledger, revision] = await store.db.batch([
+      store.db
+        .prepare(
+          "UPDATE otoi_update_requests SET status = 'approved', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'pending' AND baseline_revision = (SELECT revision FROM otoi_active_state WHERE id = ?)",
+        )
+        .bind(decidedAt, decidedBy, proposalId, ACTIVE_STATE_ID),
+      store.db
+        .prepare(
+          "INSERT INTO otoi_charter_ledger (request_id, version, charter_json, applied_at) SELECT ?, ?, ?, ? FROM otoi_update_requests WHERE id = ? AND status = 'approved' AND decided_at = ? AND decided_by = ?",
+        )
+        .bind(proposalId, staged.version ?? "", staged.charterAfterJson, decidedAt, proposalId, decidedAt, decidedBy),
+      store.db
+        .prepare(
+          "UPDATE otoi_active_state SET revision = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM otoi_update_requests WHERE id = ? AND status = 'approved' AND decided_at = ? AND decided_by = ?)",
+        )
+        .bind(staged.revision, decidedAt, ACTIVE_STATE_ID, proposalId, decidedAt, decidedBy),
+    ]);
+    const claimed = (claim?.meta?.changes ?? 0) === 1;
+    if (!claimed || (ledger?.meta?.changes ?? 0) !== 1 || (revision?.meta?.changes ?? 0) !== 1) {
+      const current = await store.db
+        .prepare("SELECT status FROM otoi_update_requests WHERE id = ?")
+        .bind(proposalId)
+        .first<{ status: string }>();
+      if (!claimed && current && current.status !== "pending") {
+        throw new Error(
+          `[decide] Proposal ${proposalId} was concurrently decided (${current.status}) by another request — no change was applied.`,
+        );
+      }
+      throw new Error(
+        `[decide] Proposal ${proposalId} is stale: the active charter changed since this proposal was staged. The stale snapshot must be rebuilt and re-reviewed — re-propose against the current charter. No change was applied.`,
+      );
+    }
+
+    return await publishApprovedCharter(store, proposalId, staged, decidedAt, decidedBy, liveRevision);
+  } finally {
+    await releasePublicationLease(store, proposalId);
+  }
 }

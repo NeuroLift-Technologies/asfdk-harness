@@ -2,7 +2,7 @@
 
 > This file tracks active work threads. Agents must read this at session start and update it during and at the end of each session.
 
-**Last updated:** 2026-11-29T01:20:00Z
+**Last updated:** 2026-12-02T18:00:00Z
 
 ---
 

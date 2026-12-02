@@ -24,6 +24,12 @@ export function redactAbsolutePath(path: string): string {
   return isAbsoluteLocalPath(path) ? REDACTED_PATH : path;
 }
 
+/** Preserve sentence/diagnostic punctuation after an unquoted path token. */
+function redactUnquotedPath(candidate: string): string {
+  const trailing = /[.,;:!?)\]}]+$/.exec(candidate)?.[0] ?? "";
+  return candidate.length > trailing.length ? `${REDACTED_PATH}${trailing}` : candidate;
+}
+
 /** Redact absolute-path-like sequences embedded inside diagnostic text. */
 export function redactPathsInText(text: string): string {
   return (
@@ -33,14 +39,18 @@ export function redactPathsInText(text: string): string {
       .replace(/(['"])(\/[^'"]*|[A-Za-z]:[\\/][^'"]*|\\\\[^'"]*)\1/g, (match, quote: string, candidate: string) =>
         isAbsoluteLocalPath(candidate.trim()) ? `${quote}${REDACTED_PATH}${quote}` : match,
       )
-      // UNC paths in unquoted text: \\server\share\... (require ≥2 components so
-      // a lone "\\" or stray backslash pairs are not touched).
-      .replace(/\\\\[A-Za-z0-9._-]+(?:\\[A-Za-z0-9._-]+)+/g, REDACTED_PATH)
-      // POSIX absolute paths with one or more components (/tmp, /home/x/.otoi).
-      // URLs survive: a component needs ≥1 char after the slash, and the char
-      // before the match must come from the delimiter class below.
-      .replace(/(^|[\s([{:;,"'])((?:\/[A-Za-z0-9._-]+)+)(?=$|[\s)\]}:;,"'])/g, `$1${REDACTED_PATH}`)
-      // Windows drive paths with one or more components (C:\tmp, C:\Users\x\y).
-      .replace(/\b[A-Za-z]:\\[A-Za-z0-9._-]+(?:\\[A-Za-z0-9._-]+)*\b/g, REDACTED_PATH)
+      // UNC paths in unquoted text. Components accept valid filename characters
+      // such as '+', '@', and Unicode, not only ASCII word/dash/dot characters.
+      .replace(/\\\\[^\s\\/:*?"<>|]+(?:\\[^\s\\/:*?"<>|]+)+/g, redactUnquotedPath)
+      // Match URLs first so their path-shaped suffixes survive untouched. POSIX
+      // paths accept the same broad component alphabet and assignment delimiters
+      // such as `path=/home/alice/.otoi`.
+      .replace(
+        /https?:\/\/[^\s]+|(^|[\s([{:;,"'=])((?:\/[^\s/]+)+)/g,
+        (match, prefix: string | undefined, candidate: string | undefined) =>
+          candidate === undefined ? match : `${prefix ?? ""}${redactUnquotedPath(candidate)}`,
+      )
+      // Windows drive paths with one or more components (C:\tmp, C:\Users\x+y).
+      .replace(/\b[A-Za-z]:\\[^\s\\/:*?"<>|]+(?:\\[^\s\\/:*?"<>|]+)*/g, redactUnquotedPath)
   );
 }

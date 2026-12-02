@@ -9,6 +9,7 @@ import {
   summarizeFoundationResponse,
 } from "../src/harness.ts";
 import { cleanupSwpStorage, TEST_USER } from "./setup.ts";
+import { presentOtoiProposalResult } from "../src/mcp-server.ts";
 
 let harness: AsfdkHarness;
 
@@ -132,6 +133,15 @@ test("redactPathInString redacts UNC paths, quoted paths with spaces, and single
   // Single-component absolute paths
   assert.equal(h.redactPathInString("temp dir /tmp"), "temp dir [REDACTED_PATH]");
   assert.equal(h.redactPathInString("scratch C:\\temp"), "scratch [REDACTED_PATH]");
+  // Valid filename characters and assignment delimiters redact the complete path.
+  assert.equal(h.redactPathInString("Failed at /home/alice+work/.otoi"), "Failed at [REDACTED_PATH]");
+  assert.equal(h.redactPathInString("path=/home/alice/.otoi"), "path=[REDACTED_PATH]");
+  assert.equal(h.redactPathInString("cwd C:\\Users\\Jane+Work\\.otoi"), "cwd [REDACTED_PATH]");
+  assert.equal(h.redactPathInString("cwd \\\\fileserver\\Jane+Work\\.otoi"), "cwd [REDACTED_PATH]");
+  assert.equal(
+    h.redactPathInString("see https://example.com/a+b?next=/home/alice/.otoi"),
+    "see https://example.com/a+b?next=/home/alice/.otoi",
+  );
   // URLs still survive untouched
   assert.equal(
     h.redactPathInString("see https://example.com/a/b and http://x.io/"),
@@ -139,6 +149,21 @@ test("redactPathInString redacts UNC paths, quoted paths with spaces, and single
   );
   // Relative paths pass through unchanged
   assert.equal(h.redactPathInString("open ./config/.otoi now"), "open ./config/.otoi now");
+});
+
+test("proposal tool results withhold the full charter unless raw governance is enabled", () => {
+  const agents = [{ id: "cline", role: "AI coding agent" }];
+  const result: Record<string, unknown> = {
+    status: "pending_human_approval",
+    proposal_id: "proposal-1",
+    proposed_charter: { agents, toi_sources: [{ inline: { identity: { author: "Private Principal" } } }] },
+    instructions: { status: "GET /governance/otoi/proposals/proposal-1" },
+  };
+  const visible = presentOtoiProposalResult(result, agents, false);
+  assert.equal("proposed_charter" in visible, false);
+  assert.deepEqual(visible.proposed_agents, agents);
+  assert.equal(JSON.stringify(visible).includes("Private Principal"), false);
+  assert.equal(presentOtoiProposalResult(result, agents, true), result);
 });
 
 test("shutdown is idempotent (safe to call twice)", async () => {

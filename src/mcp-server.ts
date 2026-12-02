@@ -127,6 +127,25 @@ export interface OtoiProposeToolContext {
 }
 
 /**
+ * Keep the active charter snapshot behind the same opt-in as raw governance
+ * output. The agent change list and approval instructions are sufficient for
+ * the proposing client; authenticated REST status/list remain available to humans.
+ */
+export function presentOtoiProposalResult(
+  result: Record<string, unknown>,
+  proposedAgents: unknown,
+  exposeFullCharter: boolean,
+): Record<string, unknown> {
+  if (exposeFullCharter) return result;
+  const { proposed_charter: _withheld, ...summary } = result;
+  return {
+    ...summary,
+    proposed_agents: proposedAgents,
+    charter_visibility: "withheld; enable approved raw governance access to include the full snapshot",
+  };
+}
+
+/**
  * Create and configure the MCP server with ASFDK tools.
  */
 function createMcpServer(harness: AsfdkHarness, workerTools: OtoiProposeToolContext = {}): McpServer {
@@ -792,7 +811,11 @@ untouched. An unapproved proposal cannot bypass the queue.`,
       },
       async (input) => {
         try {
-          const result = await proposeOtoiUpdate(input);
+          const result = presentOtoiProposalResult(
+            await proposeOtoiUpdate(input),
+            input.agents,
+            exposeSensitiveGovernanceTools,
+          );
           return {
             content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
             structuredContent: result,

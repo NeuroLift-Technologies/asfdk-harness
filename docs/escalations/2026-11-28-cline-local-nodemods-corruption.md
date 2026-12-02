@@ -22,5 +22,7 @@ Agents building on this machine operated against a partially corrupt dependency 
 ## Recommendation
 After the Wave-1 dependency PR merges (re-syncs the lockfile to current in-range patched versions), run a clean `npm ci --legacy-peer-deps` on every machine using this repo — the unflagged `npm ci` still fails on the `agents@0.20.1` ↔ `@cloudflare/codemode` peer conflict if Wave-1 lands before THREAD-011, so the `--legacy-peer-deps` flag is the interim step until that peer knot is resolved (THREAD-011) and strict resolution works again.
 
+**ASFDK tarball prerequisite:** this PR's current `package-lock.json` resolves `@neurolift-technologies/asfdk` to `file:../wt-asfdk-provenance/packages/asfdk/neurolift-technologies-asfdk-0.2.2.tgz`. Before `npm ci`, provision that sibling checkout and exact tarball (or restore the lockfile to a registry resolution). A fresh npm cache alone cannot supply the local file. If Wave-1 replaces this `file:` entry with a registry tarball and integrity hash, the sibling-checkout prerequisite no longer applies.
+
 ## Outcome
 Environment repaired far enough to honestly validate PR #49; systemic drift remains open and tracked via the dependency wave.

@@ -6,7 +6,9 @@ import {
   decideOtoiUpdate,
   getOtoiUpdateStatus,
   listOtoiUpdates,
+  OtoiPublicationFinalizationError,
   proposeOtoiUpdate,
+  type OtoiDecisionResult,
   type OtoiUpdateStore,
 } from "./governance/otoi-updates.js";
 
@@ -29,6 +31,8 @@ interface HarnessCacheEntry {
   builtAt: number;
   /** Governance content the harness was built from, for cross-isolate revalidation. */
   content?: { toi: string | undefined; otoi: string | undefined };
+  /** One expired-entry refresh shared by every concurrent request in this isolate. */
+  revalidation?: Promise<AsfdkHarness>;
 }
 
 let mcpHarnessCache: HarnessCacheEntry | undefined;
@@ -59,27 +63,12 @@ async function resolveGovernanceContent(
   return { toi: kvToi ?? extEnv.ASFDK_TOI_CONTENT, otoi: kvOtoi ?? extEnv.ASFDK_OTOI_CONTENT };
 }
 
-async function getMcpHarness(env: Env): Promise<AsfdkHarness> {
-  const cached = mcpHarnessCache;
-  if (cached) {
-    if (Date.now() - cached.builtAt < HARNESS_REVALIDATION_INTERVAL_MS) {
-      return cached.promise;
-    }
-    if (cached.content) {
-      // Bounded revalidation: re-read the charter keys and reuse the existing
-      // harness when nothing changed. Another isolate may have approved a
-      // commit; because KV propagation is eventually consistent, this recheck
-      // repeats every interval until the new content is observed.
-      const fresh = await resolveGovernanceContent(env).catch(() => undefined);
-      if (fresh && fresh.toi === cached.content.toi && fresh.otoi === cached.content.otoi) {
-        cached.builtAt = Date.now();
-        return cached.promise;
-      }
-    }
-  }
-
+async function buildMcpHarness(
+  env: Env,
+  resolvedContent?: { toi: string | undefined; otoi: string | undefined },
+): Promise<AsfdkHarness> {
   const build = (async () => {
-    const content = await resolveGovernanceContent(env);
+    const content = resolvedContent ?? (await resolveGovernanceContent(env));
     const harness = new AsfdkHarness({
       toiContent: content.toi,
       otoiContent: content.otoi,
@@ -98,6 +87,39 @@ async function getMcpHarness(env: Env): Promise<AsfdkHarness> {
     });
   mcpHarnessCache = entry;
   return entry.promise;
+}
+
+async function getMcpHarness(env: Env): Promise<AsfdkHarness> {
+  const cached = mcpHarnessCache;
+  if (cached) {
+    if (Date.now() - cached.builtAt < HARNESS_REVALIDATION_INTERVAL_MS) {
+      return cached.promise;
+    }
+    if (cached.content) {
+      if (!cached.revalidation) {
+        const revalidation = (async () => {
+          try {
+            // Every request awaiting this expired entry shares one KV refresh and,
+            // when needed, one replacement build from the content just read.
+            const fresh = await resolveGovernanceContent(env).catch(() => undefined);
+            if (fresh && fresh.toi === cached.content?.toi && fresh.otoi === cached.content?.otoi) {
+              cached.builtAt = Date.now();
+              return cached.promise;
+            }
+            return buildMcpHarness(env, fresh);
+          } finally {
+            // Success clears the expired-entry marker; failure leaves the next
+            // request free to retry instead of awaiting a rejected promise forever.
+            cached.revalidation = undefined;
+          }
+        })();
+        cached.revalidation = revalidation;
+      }
+      return cached.revalidation;
+    }
+  }
+
+  return buildMcpHarness(env);
 }
 
 /**
@@ -183,7 +205,17 @@ async function handleOtoiProposals(request: Request, env: Env): Promise<Response
       const id = segments[0];
       if (id === undefined) return json(404, { error: "Proposal not found." });
       const decidedBy = typeof body.decided_by === "string" ? body.decided_by : undefined;
-      const result = await decideOtoiUpdate(store, id, decision, confirmation, decidedBy);
+      let result: OtoiDecisionResult;
+      try {
+        result = await decideOtoiUpdate(store, id, decision, confirmation, decidedBy);
+      } catch (error) {
+        if (error instanceof OtoiPublicationFinalizationError) {
+          // KV already changed even though D1 finalization failed. Rebuild from
+          // the published charter and preserve the specific retry error below.
+          invalidateMcpHarnessCache();
+        }
+        throw error;
+      }
       if (result.status === "committed") {
         // Charter published to KV — drop the memoized harness so subsequent
         // requests in this isolate resolve the new charter. Other isolates
@@ -195,7 +227,8 @@ async function handleOtoiProposals(request: Request, env: Env): Promise<Response
 
     return json(404, { error: "Not found." });
   } catch (error) {
-    // Fail-closed: any failure here leaves the active charter untouched.
+    // Decision/validation failures leave KV untouched. The finalization error
+    // above explicitly reports the one case where KV published but D1 did not.
     return json(400, {
       error: error instanceof Error ? error.message : String(error),
       proposal_id: proposalId,

@@ -9,7 +9,9 @@ import assert from "node:assert/strict";
 import {
   APPROVE_CONFIRMATION,
   REJECT_CONFIRMATION,
+  OtoiPublicationFinalizationError,
   bumpMinorVersion,
+  charterRevision,
   decideOtoiUpdate,
   mergeAgentProposals,
   proposeOtoiUpdate,
@@ -18,12 +20,19 @@ import {
 
 class MemoryKV {
   store = new Map<string, string>();
+  putCount = 0;
   /** Set to true to make the next put() throw once (simulated transient KV failure). */
   failNextPut = false;
+  /** Optional gate used to hold one publication open while another approval runs. */
+  beforeNextPut: (() => Promise<void>) | undefined;
   async get(key: string): Promise<string | null> {
     return this.store.get(key) ?? null;
   }
   async put(key: string, value: string): Promise<void> {
+    this.putCount += 1;
+    const gate = this.beforeNextPut;
+    this.beforeNextPut = undefined;
+    if (gate) await gate();
     if (this.failNextPut) {
       this.failNextPut = false;
       throw new Error("simulated transient KV failure");
@@ -32,10 +41,20 @@ class MemoryKV {
   }
 }
 
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
 function createTestDb() {
   const requests = new Map<string, Record<string, any>>();
   const ledger: Array<Record<string, any>> = [];
   const activeState = new Map<string, { revision: string; updated_at: string }>();
+  const leases = new Map<string, { owner: string; acquired_at: string }>();
+  const failures = { finalization: false };
   const ok = (changes: number) => ({ success: true, meta: { changes } });
   // Guard used by the claim batch: the ledger INSERT ... SELECT and the
   // active-state advance land only when the claim wrote exactly this decision.
@@ -53,15 +72,34 @@ function createTestDb() {
       });
       return ok(1);
     }
+    if (sql.startsWith("INSERT INTO otoi_publication_lease")) {
+      const [id, owner, acquiredAt] = values as string[];
+      const current = leases.get(id);
+      if (current) return ok(0);
+      leases.set(id, { owner, acquired_at: acquiredAt });
+      return ok(1);
+    }
+    if (sql.startsWith("DELETE FROM otoi_publication_lease")) {
+      const [id, owner] = values as string[];
+      const current = leases.get(id);
+      if (!current || current.owner !== owner) return ok(0);
+      leases.delete(id);
+      return ok(1);
+    }
     if (sql.startsWith("INSERT INTO otoi_active_state")) {
       const [id, revision, updatedAt] = values as string[];
-      if (activeState.has(id)) return ok(0); // ON CONFLICT(id) DO NOTHING
+      const current = activeState.get(id);
+      if (current && sql.includes("DO NOTHING")) return ok(0);
+      if (current && current.revision === revision) return ok(0);
       activeState.set(id, { revision, updated_at: updatedAt });
       return ok(1);
     }
     if (sql.startsWith("INSERT INTO otoi_charter_ledger")) {
       const [requestId, version, charterJson, appliedAt, guardId, guardDecidedAt, guardDecidedBy] = values as string[];
       if (!claimedBy(guardId, guardDecidedAt, guardDecidedBy)) return ok(0);
+      if (ledger.some((entry) => entry.request_id === requestId)) {
+        throw new Error("UNIQUE constraint failed: otoi_charter_ledger.request_id");
+      }
       ledger.push({ request_id: requestId, version, charter_json: charterJson, applied_at: appliedAt });
       return ok(1);
     }
@@ -72,6 +110,10 @@ function createTestDb() {
       return ok(1);
     }
     if (sql.startsWith("UPDATE otoi_update_requests SET published_at")) {
+      if (failures.finalization) {
+        failures.finalization = false;
+        throw new Error("simulated D1 finalization failure");
+      }
       const [publishedAt, id] = values as string[];
       const row = requests.get(id);
       if (!row || row.status !== "approved" || row.published_at !== null) return ok(0);
@@ -103,6 +145,12 @@ function createTestDb() {
       if (sql.startsWith("SELECT revision FROM otoi_active_state")) {
         return activeState.get(String(values[0])) ?? null;
       }
+      if (sql.startsWith("SELECT id FROM otoi_update_requests WHERE status = 'approved' AND published_at IS NULL")) {
+        const row = [...requests.values()].find(
+          (entry) => entry.status === "approved" && entry.published_at === null,
+        );
+        return row ? { id: row.id } : null;
+      }
       if (!sql.startsWith("SELECT") || !sql.includes("WHERE id = ?")) return null;
       return requests.get(String(values[0])) ?? null;
     },
@@ -119,6 +167,8 @@ function createTestDb() {
     requests,
     ledger,
     activeState,
+    leases,
+    failures,
     prepare: (sql: string) => makeStmt(sql, []),
     batch: async (stmts: Array<{ sql: string; values: unknown[] }>) =>
       stmts.map((s) => exec(s.sql, s.values)),
@@ -254,6 +304,35 @@ test("sequential approvals of same-baseline proposals: the stale snapshot is ref
   assert.equal(JSON.stringify(active.agents).includes("codex"), false, "stale snapshot never published");
 });
 
+test("approval detects direct KV drift and a fresh proposal reconciles the tracker", async () => {
+  const { store, db, kv } = makeStore();
+  const stale = await proposeOtoiUpdate(store, { agents: [CLINE] });
+  const independentlyChanged = {
+    ...validCharter(),
+    $otoi: "1.0.1",
+    agents: [{ id: "operator", role: "direct KV edit" }],
+  };
+  kv.store.set("otoi", JSON.stringify(independentlyChanged));
+
+  await assert.rejects(
+    () => decideOtoiUpdate(store, stale.proposal_id, "approve", APPROVE_CONFIRMATION),
+    /live active charter changed/,
+  );
+  assert.equal(db.requests.get(stale.proposal_id)?.status, "pending");
+  assert.equal(db.ledger.length, 0);
+  assert.equal(JSON.parse(kv.store.get("otoi") ?? "{}").agents[0].id, "operator");
+
+  const fresh = await proposeOtoiUpdate(store, { agents: [CODEX] });
+  await decideOtoiUpdate(store, fresh.proposal_id, "approve", APPROVE_CONFIRMATION);
+  const published = kv.store.get("otoi") ?? "";
+  assert.equal(JSON.stringify(JSON.parse(published).agents).includes("codex"), true);
+  assert.equal(
+    db.activeState.get("otoi")?.revision,
+    charterRevision(JSON.stringify(JSON.parse(published), null, 2)),
+    "D1 tracks the live published revision after reconciliation",
+  );
+});
+
 test("failed KV publication leaves a recoverable approved state; retry republishes without duplicating decision or ledger", async () => {
   const { store, db, kv } = makeStore();
   const before = kv.store.get("otoi");
@@ -283,6 +362,118 @@ test("failed KV publication leaves a recoverable approved state; retry republish
     /already approved/,
     "a fully published proposal cannot be decided again",
   );
+});
+
+test("a delayed recovery write holds the same lease as new approvals", async () => {
+  const { store, db, kv } = makeStore();
+  const a = await proposeOtoiUpdate(store, { agents: [CLINE] });
+  kv.failNextPut = true;
+  await assert.rejects(
+    () => decideOtoiUpdate(store, a.proposal_id, "approve", APPROVE_CONFIRMATION),
+    /KV publication failed/,
+  );
+  const b = await proposeOtoiUpdate(store, { agents: [CODEX] });
+
+  const putStarted = deferred();
+  const finishPut = deferred();
+  kv.beforeNextPut = () => {
+    putStarted.resolve();
+    return finishPut.promise;
+  };
+  const recovering = decideOtoiUpdate(store, a.proposal_id, "approve", APPROVE_CONFIRMATION);
+  await putStarted.promise;
+  await assert.rejects(
+    () => decideOtoiUpdate(store, b.proposal_id, "approve", APPROVE_CONFIRMATION),
+    /Another proposal is publishing/,
+  );
+  assert.equal(db.leases.get("otoi")?.owner, a.proposal_id);
+
+  finishPut.resolve();
+  await recovering;
+  assert.equal(db.requests.get(a.proposal_id)?.status, "approved");
+  assert.ok(db.requests.get(a.proposal_id)?.published_at);
+  assert.equal(db.ledger.length, 1, "recovery did not duplicate the original decision");
+  await assert.rejects(
+    () => decideOtoiUpdate(store, b.proposal_id, "approve", APPROVE_CONFIRMATION),
+    /stale/,
+  );
+
+  const fresh = await proposeOtoiUpdate(store, { agents: [CODEX] });
+  await decideOtoiUpdate(store, fresh.proposal_id, "approve", APPROVE_CONFIRMATION);
+  const published = kv.store.get("otoi") ?? "";
+  assert.equal(
+    db.activeState.get("otoi")?.revision,
+    charterRevision(JSON.stringify(JSON.parse(published), null, 2)),
+    "a later approval advances only after recovery completes",
+  );
+});
+
+test("a held KV publication excludes other approvals and never leaves D1/KV at different revisions", async () => {
+  const { store, db, kv } = makeStore();
+  const a = await proposeOtoiUpdate(store, { agents: [CLINE], proposed_by: "agent-a" });
+  const putStarted = deferred();
+  const finishPut = deferred();
+  kv.beforeNextPut = () => {
+    putStarted.resolve();
+    return finishPut.promise;
+  };
+  const publishing = decideOtoiUpdate(store, a.proposal_id, "approve", APPROVE_CONFIRMATION);
+  await putStarted.promise;
+
+  const b = await proposeOtoiUpdate(store, { agents: [CODEX], proposed_by: "agent-b" });
+  await assert.rejects(
+    () => decideOtoiUpdate(store, b.proposal_id, "approve", APPROVE_CONFIRMATION),
+    /Another proposal is publishing/,
+  );
+  assert.equal(db.requests.get(b.proposal_id)?.status, "pending");
+  await assert.rejects(
+    () => decideOtoiUpdate(store, a.proposal_id, "approve", APPROVE_CONFIRMATION),
+    /Another proposal is publishing/,
+    "same-proposal reentry cannot steal or release the active invocation's lease",
+  );
+  assert.equal(db.leases.get("otoi")?.owner, a.proposal_id);
+
+  finishPut.resolve();
+  await publishing;
+  assert.equal(db.leases.size, 0);
+  await assert.rejects(
+    () => decideOtoiUpdate(store, b.proposal_id, "approve", APPROVE_CONFIRMATION),
+    /stale/,
+  );
+
+  const fresh = await proposeOtoiUpdate(store, { agents: [CODEX], proposed_by: "agent-b" });
+  await decideOtoiUpdate(store, fresh.proposal_id, "approve", APPROVE_CONFIRMATION);
+  const published = kv.store.get("otoi") ?? "";
+  assert.equal(JSON.stringify(JSON.parse(published).agents).includes("codex"), true);
+  assert.equal(
+    db.activeState.get("otoi")?.revision,
+    charterRevision(JSON.stringify(JSON.parse(published), null, 2)),
+  );
+});
+
+test("KV success followed by D1 finalization failure has a specific recoverable error", async () => {
+  const { store, db, kv } = makeStore();
+  const { proposal_id: id } = await proposeOtoiUpdate(store, { agents: [CLINE] });
+  db.failures.finalization = true;
+  await assert.rejects(
+    () => decideOtoiUpdate(store, id, "approve", APPROVE_CONFIRMATION),
+    (error) => {
+      assert.ok(error instanceof OtoiPublicationFinalizationError);
+      assert.match(error.message, /published to GOVERNANCE KV/);
+      assert.match(error.message, /retry the same approve call/);
+      return true;
+    },
+  );
+  assert.equal(JSON.stringify(JSON.parse(kv.store.get("otoi") ?? "{}").agents).includes("cline"), true);
+  assert.equal(db.requests.get(id)?.published_at, null);
+  assert.equal(db.leases.size, 0, "failed finalization releases only its own lease");
+
+  const putsBeforeRetry = kv.putCount;
+  const retry = await decideOtoiUpdate(store, id, "approve", APPROVE_CONFIRMATION);
+  assert.equal(retry.status, "committed");
+  assert.equal(kv.putCount, putsBeforeRetry, "an already-visible revision is finalized without another KV put");
+  assert.ok(db.requests.get(id)?.published_at);
+  assert.equal(db.ledger.length, 1);
 });
 
 test("a lost decision claim publishes nothing (concurrent decision wins)", async () => {

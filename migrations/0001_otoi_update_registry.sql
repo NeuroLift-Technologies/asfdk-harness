@@ -45,5 +45,17 @@ CREATE TABLE IF NOT EXISTS otoi_charter_ledger (
   applied_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_otoi_charter_ledger_request
+-- Exactly one audit row may exist for a proposal, even if concurrent decision
+-- batches use the same status/decided_at/decided_by tuple.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_otoi_charter_ledger_request
   ON otoi_charter_ledger (request_id);
+
+-- Cross-isolate lease held from the live-baseline check through KV publication
+-- and D1 finalization. No automatic expiry or same-owner reentry is safe with
+-- non-conditional KV puts. Ordinary failures release in finally; an interrupted
+-- lease requires human reconciliation before another proposal can publish.
+CREATE TABLE IF NOT EXISTS otoi_publication_lease (
+  id TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,
+  acquired_at TEXT NOT NULL
+);

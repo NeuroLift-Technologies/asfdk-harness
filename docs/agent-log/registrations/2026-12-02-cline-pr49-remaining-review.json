@@ -1,0 +1,26 @@
+{
+  "agent_registration": {
+    "agent_name": "Cline",
+    "platform": "Cline terminal coding agent",
+    "version": "Cline coding agent (model per user configuration)",
+    "session_id": "2026-12-02-cline-pr49-remaining-review",
+    "entry_date": "2026-12-02",
+    "entry_timestamp": "2026-12-02T17:36:46Z",
+    "entry_point": "Direct user request to address the remaining comments on NeuroLift-Technologies/asfdk-harness PR #49.",
+    "acknowledged_otoi": true,
+    "otoi_version": "ORG-DEV-OTOI-1.0.4",
+    "working_repo": "NeuroLift-Technologies/asfdk-harness",
+    "working_branch": "cline/otoi-propose-approve-workflow (PR #49)",
+    "capabilities_self_reported": [
+      "TypeScript review remediation and regression testing",
+      "Cloudflare D1/KV concurrency analysis",
+      "GitHub pull-request review-thread inspection"
+    ],
+    "known_limitations": [
+      "The approval-credential-separation thread remains excluded under Joshua's previously recorded direction unless explicitly reauthorized.",
+      "No D1 provisioning, deployment, or production credential changes are authorized by this task.",
+      "The main checkout contains unrelated changes; all edits are isolated to .worktrees/otoi-pr49."
+    ],
+    "preferred_handoff_format": "Structured JSON handoff record plus docs/active-threads.md update"
+  }
+}
