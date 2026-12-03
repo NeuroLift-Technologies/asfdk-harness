@@ -38,6 +38,14 @@ The Cloudflare Worker's MCP server (`/mcp`) issues each connected agent its own 
 
    An unreadable document releases nothing. `asfdk_hub_status` shows whether releases are configured and how many rules there are (counts only).
 
+   **Releasing every registered agent (current production setting).** One wildcard rule releases every route between registered agents, including agents that register later, so no route has to be added per agent:
+
+   ```json
+   { "version": 1, "releases": [ { "from": { "agentId": "*" }, "to": { "agentId": "*" } } ] }
+   ```
+
+   Joshua W. Dorsey, Sr. chose this on 2026-12-02, and it was written to `GOVERNANCE` KV the same day. With it, the gate denies nothing between registered agents. What still limits the hub: only connections that complete the Cloudflare Access sign-in can register, sender and recipient must both be registered, every message is labelled `unknown_taint`, and the 24-hour retention applies. To exclude an agent later, replace the wildcard with explicit routes.
+
 ## Retention
 
 Owner baseline of 2026-11-28 for the hub only (overrides ADR-001 O8 here):
