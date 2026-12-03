@@ -2,39 +2,96 @@
 
 > This file tracks active work threads. Agents must read this at session start and update it during and at the end of each session.
 
-**Last updated:** 2026-12-02T18:00:00Z
+**Last updated:** 2026-11-28T16:00:00Z
 
 ---
 
 ## Active Threads
 
-### THREAD-016 — OTOI Propose & Approve workflow (Worker edge) + A2A card path redaction
+### THREAD-020 — Server-issued A2A agent cards and an MCP-only A2A hub in the Worker
+| Field | Value |
+|---|---|
+| **Thread ID** | THREAD-020 (was THREAD-019 on PR #43; renumbered on 2026-11-28 because main's THREAD-019 is Codex's MCP skills thread, merged first in PR #44) |
+| **Status** | 🟡 Built (PR 1 + PR 2), draft PR open. Waiting on Joshua's review, merge and deploy, then a one-time reconnect of the Claude and ChatGPT connectors and the first `a2a-releases` entries. |
+| **Started** | 2026-11-27 |
+| **Owner** | Claude Code (requested by Joshua W. Dorsey, Sr.; handoff NLT-HND-2026-002 from Gemini 1.5 Pro) |
+| **Branch** | `claude/vigilant-bardeen-gbsbss` (contains the design branch `ccr-09d60405-fszgs0`, PR #43) |
+| **Task** | `asfdk_a2a_agent_card` issues each connected agent its own governance-bound card (identity from the MCP connection, details from the agent, governance posture from TOI/OTOI), and agents register it in an A2A hub inside the Worker that is reachable only through the MCP server. |
+| **Scope** | Design: `docs/superpowers/specs/2026-11-27-server-issued-a2a-cards-design.md` (§12 records the 2026-11-28 decisions). Built: `src/a2a-identity.ts`, `src/a2a-cards.ts`, `src/a2a.ts`, `src/harness.ts`, `src/tools.ts` (`ASFDK_TOOL_SKILLS` description, approved with the design), `src/mcp-server.ts`, `src/server.ts`, `src/oauth/{access-handler,grant,consent-page}.ts`, `src/hub/*` (A2AHub Durable Object, store, CSG), `wrangler.jsonc` (binding `A2A_HUB`, migration `v2`), tsconfigs, tests. |
+| **Blockers** | None for review. Deploying and reconnecting connectors are Joshua's actions. The ADR-001 revision recording the 2026-11-28 decisions belongs in `solidarity-framework`, which this session cannot write. |
+| **Related PR** | [#43](https://github.com/NeuroLift-Technologies/asfdk-harness/pull/43) (design), [#47](https://github.com/NeuroLift-Technologies/asfdk-harness/pull/47) (build) |
+| **Notes** | Joshua decided on 2026-11-27: the MCP server never exposes another AI's card; cards are server-issued; the hub moves into the Worker, reachable only through MCP (approves THREAD-016 Workstream B in that shape). On 2026-11-28 (NLT-HND-2026-002) he approved the design by executive override: OAuth identity (amends ADR-001 §3.1 for external cloud connections), a 24-hour mailbox baseline (overrides O8 for the hub), and the Composite Synthesis Gate at the hub (affirms §3.3). The gate fails closed: no cross-agent message is delivered until Joshua writes releases to the `GOVERNANCE` KV key `a2a-releases`. Verified: `npm run check`, `npm run cf:check`, `npm run test:unit` (148 tests, 147 pass; the one failure also fails on main), 27/27 end-to-end checks against `wrangler dev` with a stand-in OIDC provider, `wrangler deploy --dry-run`. Side findings carried from 2026-11-27: `npm ci` fails on an `agents`/`@cloudflare/codemode` peer conflict; both task-watch plugins default to `opencode-asfdk-deploy`; Codex CLI's `/mcp` connection is rejected. Handoff: `docs/agent-log/handoffs/2026-11-28-claude-code-a2a-hub-build.json`. |
 
+### Agent PR template validation
+**Status:** Open for PR review
+**Owner:** Codex
+**Started:** 2026-11-28
+**Last updated:** 2026-11-28
+**Summary:** Require the agent PR template and validate the completed description locally before submission.
+**Next action:** Review the local preflight and validator tests.
+
+### THREAD-019 — ASFDK plugin skills on the Governance Agent MCP server
+**Status:** Open for PR review and production approval
+**Owner:** Codex
+**Started:** 2026-11-28
+**Last updated:** 2026-11-28
+**Summary:** Add optional authenticated MCP discovery and read access for the five ASFDK plugin skills and their Markdown references. Provision the Markdown privately through Governance KV.
+**Blockers:** Human approval for the production rollout and its authenticated audience.
+**Next action:** Review the PR, then provision the approved bundle and verify tool discovery in the connected client.
+
+### THREAD-018 — Sync ORG-DEV-OTOI references to 1.0.4
+| Field | Value |
+|---|---|
+| **Thread ID** | THREAD-018 |
+| **Status** | 🟡 Merged (PR #40); `.otoi` checksum synced in this PR. Waiting on the matching bump in `.github-private` |
+| **Started** | 2026-11-26 |
+| **Owner** | Claude Code (requested by Joshua W. Dorsey, Sr.) |
+| **Branch** | `ccr-45fa6cf9-cxr7a1` |
+| **Task** | Bring the repo's governance references in line with `NeuroLift-Technologies/.github`, which is at ORG-DEV-OTOI-1.0.4. PR #37 bumped `NLT-DEV-OTOI.md`'s header and history but left its body and the rest of the repo at 1.0.3 (and `.claude/` at 1.0.2). |
+| **Scope** | Version strings only, in 41 files: `NLT-DEV-OTOI.md` body, `CLAUDE.md`, `AGENTS.md`, `src/*.md`, `nltotoi.json`, `.claude/**`, `SOPs/*`, `templates/*`, `ISSUE_TEMPLATE/*`, `PULL_REQUEST_TEMPLATE/*`, `REVIEW.md`, `INSTALL.md`, `agents/asfdk-governance/agent.ts` fallback. Unchanged: the contract's dated version-history rows, `docs/escalations/*`, `docs/agent-log/*`, `.otoi`. |
+| **Blockers** | `.claude/` (and probably the SOPs and templates) is propagated nightly from `.github-private`, which still has 1.0.2/1.0.3. The same bump is needed there, or `governance-auto-propagate.yml` will bring the old numbers back. This session cannot reach `.github-private`. |
+| **Related PR** | [#40](https://github.com/NeuroLift-Technologies/asfdk-harness/pull/40) |
+| **Notes** | `nltotoi.json` now points `org_developer_otoi` at this repo's `NLT-DEV-OTOI.md` with its real SHA-256, as 1.0.4 already did for `.otoi`. `.otoi`'s pinned SHA-256 for `NLT-DEV-OTOI.md` (`e365bb…`, matching no version of the file) was updated to the committed file's hash with Joshua's approval on 2026-11-26, so `.otoi` and `nltotoi.json` agree (Codex review item 2 on PR #40). `CLAUDE.md`'s public-mirror link pointed at a `governance/NLT-DEV-OTOI.md` that does not exist in `.github`; it now points at `.github`'s `governance.yaml`. |
+
+### THREAD-017 — OAuth for the Worker MCP endpoint (Cloudflare Access sign-in)
+| Field | Value |
+|---|---|
+| **Thread ID** | THREAD-017 |
+| **Status** | 🟢 Deployed and verified (2026-11-26) |
+| **Started** | 2026-11-26 |
+| **Owner** | Claude Code (requested by Joshua W. Dorsey, Sr.) |
+| **Branch** | `ccr-45fa6cf9-cxr7a1` |
+| **Task** | Add OAuth to the Worker `/mcp` endpoint with `@cloudflare/workers-oauth-provider`, signing people in through Cloudflare Access. |
+| **Scope** | `src/server.ts`, `src/oauth/*`, `test/oauth-access.test.ts`, `wrangler.jsonc`, tsconfigs, `package.json`/lock, `README.md`, `src/CLAUDE.md`, `.dev.vars.example`, `docs/mcp-oauth-cloudflare-access.md`, `docs/agent-log/*` |
+| **Blockers** | None for the OAuth rollout. Follow-ups for Joshua: (1) the runtime OTOI charter the Worker loads (`GOVERNANCE` KV key `otoi`, or the `ASFDK_OTOI_CONTENT` secret) still declares `ORG-DEV-OTOI-1.0.2`; upload the repo's `.otoi` to refresh it. (2) When to retire `ASFDK_API_TOKEN` on `/mcp`. |
+| **Related PR** | [#40](https://github.com/NeuroLift-Technologies/asfdk-harness/pull/40), [#41](https://github.com/NeuroLift-Technologies/asfdk-harness/pull/41) (Workers Builds clone fix), and this PR (records) |
+| **Notes** | Consent page, then Access (PKCE, browser-bound single-use state), then ID-token verification (RS256/JWKS, iss, aud, exp). DCR + CIMD; 1h access tokens; 7-day grants matching the Access session. Legacy `ASFDK_API_TOKEN` is still accepted on `/mcp`; `/agents/*` is unchanged. Verified: 22 unit tests, 23/23 end-to-end checks against `wrangler dev` with a stand-in OIDC provider, deploy dry-run. Answers escalation 2026-06-25 decision (1) for `/mcp`. `wrangler.jsonc` sets `keep_vars: true` because the `ACCESS_*` values are dashboard plain-text vars that a deploy would otherwise delete. Until the deploy, the old Worker answers the public paths with its static-token gate (401 without the token). **Live (2026-11-26):** Workers Builds deployed `ed86b79`. `/mcp` answers `401` with the RFC 9728 challenge, and both discovery documents are served. Joshua connected the Claude organization connector: consent, then Cloudflare Access sign-in, then the ID token verified at `/callback`, then `/token`, then `/mcp` tool calls (`asfdk_status` healthy, `unified` mode). The first connector attempt failed with `Invalid client_id` because Claude sent a client ID the Worker never issued; removing the connector and adding it again fixed it. Handoff: `docs/agent-log/handoffs/2026-11-26-claude-code-mcp-oauth.json`. |
+
+### THREAD-016 — MCP Server Parity and A2A Hub Integration (NLT-HND-2026-KILO-MCP-A2A-001)
 | Field | Value |
 |---|---|
 | **Thread ID** | THREAD-016 |
-| **Status** | 🟡 In Progress — PR #49 open for review (branch cline/otoi-propose-approve-workflow); pending: merge, D1 provisioning, deploy sign-off |
-| **Started** | 2026-11-28 |
-| **Owner** | Cline (executive handoff NLT-HND-2026-003 from Gemini 1.5 Pro; Joshua-directed) |
-| **Branch** | `cline/otoi-propose-approve-workflow` (PR-only per guardrail) |
-| **Task** | 1) Fix raw-SDK A2A Agent Card path redaction (governance.toiPath/otoiPath, metadata.cwd, path-like diagnostics) — done. 2) Implement `asfdk_propose_otoi_update` MCP tool (Worker-only registration), D1 `toi_otoi_registry` staging queue + audit ledger, human `[Approve]`/`[Reject]` REST gate, KV commit + harness-cache invalidation, per ADR-001 Decision R8. |
-| **Scope** | `src/redact.ts` (new), `src/a2a.ts`, `src/harness.ts`, `test/harness.test.ts`, `README.md`, `src/mcp-server.ts`, `src/server.ts`, `src/governance/otoi-updates.ts` (new), `migrations/0001_otoi_update_registry.sql` (new), `migrations/`, `wrangler.jsonc`, `tsconfig.workers.json`, `test/otoi-updates.test.ts` (new), `docs/otoi-propose-approve-workflow.md` (new), agent-log records, this file |
-| **Overlap scan** | THREAD-002 (MCP ownership) normally fences `src/mcp-server.ts`; entry into that file was authorized by executive handoff NLT-HND-2026-003 + Joshua's in-session direction ("proceed with this handoff") and is additive: one new tool registered only when a Worker-edge handler is supplied. THREAD-009 (C5 provenance) files untouched. Escalate-list (`governance/*`, `authority/`, `policy.ts`, `ASFDK_TOOL_SKILLS`, `src/cli.ts`) respected except the authorized new governance module. |
-| **Blockers** | D1 database `toi_otoi_registry` not provisioned — `wrangler.jsonc` `database_id` is a placeholder until Joshua runs `npx wrangler d1 create toi_otoi_registry`. Runbook in `docs/otoi-propose-approve-workflow.md`. |
-| **Related PR** | #49 |
-| **Notes** | Fail-closed per R8, verified by 12 tests (test/otoi-updates.test.ts): staging never writes the active GOVERNANCE KV charter; approval requires the human-held bearer token AND the literal `[Approve]` string; the pending→decided UPDATE is an atomic claim carrying a baseline-revision check, so stale snapshots are refused and a lost claim (concurrent decision) records no ledger row and publishes nothing (approve and reject both verify the affected-row count); the ledger row and tracked-revision advance ride the same D1 batch as the claim, then the KV write follows — a failed KV write leaves a recoverable `approved`/`published_at IS NULL` state that the same approve call retries idempotently (no duplicate decision or ledger row, and no republish over a newer committed revision); double-decide refused; reject leaves KV untouched; charter validated via `otoi.parseCharter` at stage AND decision time. Cross-isolate staleness is bounded: the memoized harness revalidates against KV every 60s and rebuilds only when the charter content changed (src/server.ts). Validation: `npm run check` ✅, `cf:check` ✅ (after TS2688 fix — installed `@cloudflare/workers-types` no longer ships root types; runtime globals come from regenerated `worker-configuration.d.ts`), `cf:typegen` ✅ (DB binding present), full suite 96 tests / 93 pass / 3 pre-existing environmental failures (asfdk 0.2.4 vs lockfile 0.2.2; broken nested typebox install breaking extension-load; Windows-only `text.includes(process.cwd())` escaping assertion); targeted 32/32 (test/otoi-updates.test.ts + test/harness.test.ts). 2026-11-29: PR #49 review findings remediated (3× Codex P1 + CodeRabbit): stale-baseline refusal, atomic decision claim with affected-row checks, recoverable KV publication (approved/published_at), cross-isolate 60s harness revalidation, UNC/quoted-with-spaces/single-component path redaction; approval-credential-separation findings intentionally skipped per Joshua's direction. Repaired corrupted node_modules locally (`ai`, `workers-ai-provider`, `vfile` — missing/truncated declaration files) with `--no-save --no-package-lock`. asfdk_update_preferences returned TOI validation `valid:false` (`A .toi document must be a JSON object`) for a nested OTOI payload — seam bug escalated; `.otoi` file left untouched pending explicit authorization. nlt-pi mirror intentionally not hand-edited (vendored: re-sync from upstream after commit). |
+| **Status** | 🟢 Workstream A Complete — Ready for Merge |
+| **Started** | 2026-11-21 |
+| **Owner** | Kilo (authorized by Joshua W. Dorsey, Sr. 2026-11-21) |
+| **Branch** | `feature/mcp-a2a-parity` |
+| **Task** | Bring MCP server to parity with Harness runtime (add asfdk_protocol_status, asfdk_interop_protocols, asfdk_a2a_agent_card tools) and update asfdk_discovery_hub to not default to localhost. Version bumps: package 0.2.0, MCP_SERVER_VERSION 0.2.0, ASFDK dependency ^0.2.4, Worker governance metadata ORG-DEV-OTOI-1.0.4. |
+| **Scope** | `src/mcp-server.ts`, `src/harness.ts`, `package.json`, `wrangler.jsonc`, `test/mcp-server.test.ts`, `docs/active-threads.md`, `docs/agent-log/*`, `docs/escalations/*` |
+| **Blockers** | Workstream B (Worker-native A2A Hub with Durable Objects) requires separate Joshua approval per escalation docs/escalations/2026-11-21-kilo-mcp-a2a-ownership.md. |
+| **Related PR** | [#39](https://github.com/NeuroLift-Technologies/asfdk-harness/pull/39) |
+| **Notes** | Workstream A (MCP parity) complete and reviewed: 3 new tools with sanitized projections, discovery hub fixed, versions bumped, 12 MCP integration tests. Joshua approved THREAD-002 ownership transfer from Vibe and Workstream A implementation on 2026-11-21. PR #39 includes a clean-install repair. Registry ASFDK 0.2.4 verified with the existing dependency graph, Worker types generated locally, and 94 tests passed. Workstream B pending separate approval. |
 
 ### THREAD-015 — Harden policy.ts guardrail gaps; read protocol files once; redact protocol paths
 | Field | Value |
 |---|---|
 | **Thread ID** | THREAD-015 |
-| **Status** | 🟡 In Progress (draft PR) |
+| **Status** | 🟢 Merged (PR #36) |
 | **Started** | 2026-11-04 |
 | **Owner** | Claude Code (owner-directed from nlt-pi) |
 | **Branch** | `ccr-0d5033af-1rkbla` |
 | **Task** | Fix gaps found while vendoring the harness into nlt-pi: policy.ts allowed `rm -fr ~`, `rm -rf -- /etc`, `rm -r -f /`, `rm --recursive --force ~`, `cat .en?`, `cat .e*`; protocols.ts access()+readFile() file race (CodeQL js/file-system-race); asfdk_protocol_status returned unredacted absolute paths. |
 | **Scope** | `src/policy.ts`, `src/protocols.ts`, `src/tools.ts`, tests, `docs/agent-log/*`, `docs/escalations/*`, this file |
-| **Blockers** | 3 unit tests fail on the unmodified base in the cloud environment (not investigated); `npm ci` fails on main because package-lock.json references a local tarball path. |
+| **Blockers** | Clean-install follow-up tracked in PR #39. |
 | **Related PR** | [asfdk-harness#36](https://github.com/NeuroLift-Technologies/asfdk-harness/pull/36); related: rrt-advocate#49, #50, asfdk#41, nlt-pi#16 |
 | **Notes** | policy.ts is an escalate-before-change file; the owner approved the change in the originating session (see `docs/escalations/2026-11-04-policy-ts-hardening-approved.md`). Additive blocking only. Re-sync into nlt-pi (which vendors these files) after merge. |
 
@@ -56,15 +113,15 @@
 | Field | Value |
 |---|---|
 | **Thread ID** | THREAD-013 |
-| **Status** | 🟡 In Progress |
+| **Status** | 🟢 Merged (PR #38) |
 | **Started** | 2026-09-18 |
 | **Owner** | opencode-big-pickle |
 | **Branch** | `feat/universal-installer` |
 | **Task** | Make ASFDK installable into any agent runtime with one command; ship the corrected opencode/kilo plugins (SDK >= 1.18 API). |
-| **Scope** | `scripts/install.mjs` (new), `INSTALL.md` (new), `opencode-plugin/` (new canonical plugin sources: `asfdk-deploy.ts`, `a2a-task-watch.ts`, `index.ts`, `package.json`, `README.md`), `kilo-plugin/` (mirror — `asfdk-deploy.ts` `chat.message` → `output.parts` fix, `index.ts` mirror, `README.md`), `package.json` (`install:runtimes` script), `docs/agent-log/`, this file |
-| **Blockers** | None. Other-runtime (kilo/hermes/openclaw/zed/pi) adapters are best-effort — their config formats aren't fully specified in-repo; opencode is the only locally verifiable runtime. |
-| **Related PR** | TBD from `feat/universal-installer` |
-| **Notes** | Installer: no external deps, Node 20+, cross-platform; opencode/kilo fully automated (config-dir deps via npm, plugin file copy, MCP `asfdk-governance` local stdio → `dist/mcp-server.js`, timeout 180000, env TOI/OTOI paths, config backup + merge, raw `initialize` handshake verification); hermes/openclaw/zed/pi print documented commands when CLIs absent. Plugin refresh: canonical sources now live in `opencode-plugin/`, `kilo-plugin/` mirrors them (manual-sync policy, READMEs added). Includes hard-won opencode lessons (timeouts, Defender exclusions, LSP trim, no-esbuild-zod-v4, output.parts) in INSTALL.md Troubleshooting. Prior MCP connection work (asfdk-governance live in opencode) completed in an earlier session. |
+| **Scope** | `scripts/install.mjs`, `scripts/services.mjs`, `INSTALL.md`, `opencode-plugin/`, `kilo-plugin/`, `package.json`, `.gitignore`, `docs/agent-log/`, this file |
+| **Blockers** | None. Other-runtime (kilo/hermes/openclaw/zed/pi) adapters are best-effort — their config formats aren't fully specified in-repo; opencode is the only locally verifiable runtime. Three pre-existing unit-test failures remain environmental (asfdk lockfile drift, typebox layout mismatch in pi-coding-agent, Windows path separator in `tools.test.ts`). |
+| **Related PR** | [#38](https://github.com/NeuroLift-Technologies/asfdk-harness/pull/38) (`feat/universal-installer`) |
+| **Notes** | Installer: no external deps, Node 20+, cross-platform; opencode/kilo automated (config-dir deps, plugin copy, MCP `asfdk-governance` stdio → `dist/mcp-server.js`, config backup + merge, raw `initialize` verification); hermes/openclaw/zed/pi print documented commands. **2026-11-22 PR #38 review fixes:** merged PR head into latest `origin/main` on `fix/pr-38-review-comments` (conflicts resolved in favor of main's newer A2A/hardening code). `services.mjs` now keeps preview read-only, invokes `sc.exe` via argv arrays (CodeQL indirect-command-line fix), requires elevation for apply/remove, reconfigures existing services via `sc config` with locale-independent existence checks, reports start failures, and only deletes launchers after a successful `sc delete`. `install.mjs` rejects unknown flags, validates `--tools-gate`, verifies gate-appropriate tool sets (7/10), handles child stdin/exit errors, stops copying/registering the plugin barrel `index.ts` (and removes legacy copies), and uses `pi install <repo>`. A2A task-watch plugins (opencode + Kilo mirror) normalize hub URLs to `/a2a/register` and accept both bare task arrays and `{ tasks: [] }`. Added `services:*` scripts and npm `files` entries; documented Windows services and gate-aware verification. Verified with `node --check`, `npm run check`, `npm run services:preview`, installer smoke tests, and gate-aware MCP initialize (7/10 tools). Handoff: `docs/agent-log/handoffs/2026-11-22-opencode-big-pickle-pr38-review-fixes.json`. |
 
 ### THREAD-012 — Package ASFDK Harness as a Zed Dev Extension
 | Field | Value |

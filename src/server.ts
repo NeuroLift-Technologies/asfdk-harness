@@ -1,253 +1,103 @@
 import { routeAgentRequest } from "agents";
+import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { AsfdkHarness } from "./harness.js";
 import { createMcpServer } from "./mcp-server.js";
 import {
-  decideOtoiUpdate,
-  getOtoiUpdateStatus,
-  listOtoiUpdates,
-  OtoiPublicationFinalizationError,
-  proposeOtoiUpdate,
-  type OtoiDecisionResult,
-  type OtoiUpdateStore,
-} from "./governance/otoi-updates.js";
+  AUTHORIZE_PATH,
+  CALLBACK_PATH,
+  handleAuthorize,
+  handleCallback,
+  type McpAuthProps,
+  type OAuthHandlerEnv,
+} from "./oauth/access-handler.js";
+import { secretsMatch } from "./oauth/access-oidc.js";
+import type { HubBackend } from "./hub/types.js";
+import { A2A_HUB_INSTANCE, type A2AHub } from "./hub/durable-object.js";
 
 export { AsfdkGovernanceAgent } from "../agents/asfdk-governance/agent.js";
+export { A2AHub } from "./hub/durable-object.js";
 
 const MCP_PATH = "/mcp";
+const TOKEN_PATH = "/token";
+const REGISTER_PATH = "/register";
 
 /**
- * Bound on how long any isolate may serve the memoized harness without
- * re-checking the governance KV keys. Local invalidation only covers the
- * isolate that served the approval, and KV is eventually consistent, so every
- * isolate revalidates at least this often — a committed charter converges
- * fleet-wide within this window (plus KV propagation delay) even for isolates
- * that never see the approval request.
+ * MCP grants live as long as the Cloudflare Access session (168h on the Access
+ * application), so removing someone from the Access policy cuts off MCP access
+ * within a week at most. Access tokens themselves last 1 hour (library default).
  */
-const HARNESS_REVALIDATION_INTERVAL_MS = 60_000;
+const MCP_REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
 
-interface HarnessCacheEntry {
-  promise: Promise<AsfdkHarness>;
-  builtAt: number;
-  /** Governance content the harness was built from, for cross-isolate revalidation. */
-  content?: { toi: string | undefined; otoi: string | undefined };
-  /** One expired-entry refresh shared by every concurrent request in this isolate. */
-  revalidation?: Promise<AsfdkHarness>;
-}
+type WorkerEnv = Env & { ASFDK_API_TOKEN?: string; ASFDK_TOI_CONTENT?: string; ASFDK_OTOI_CONTENT?: string };
 
-let mcpHarnessCache: HarnessCacheEntry | undefined;
+let mcpHarnessPromise: Promise<AsfdkHarness> | undefined;
 
-function authorizeRequest(request: Request, env: Env): string | Response {
-  const expectedToken = (env as Env & { ASFDK_API_TOKEN?: string }).ASFDK_API_TOKEN;
+function readBearerToken(request: Request): string | undefined {
   const authHeader = request.headers.get("Authorization") ?? "";
-  const presentedToken = authHeader.toLowerCase().startsWith("bearer ")
-    ? authHeader.slice("bearer ".length)
-    : undefined;
+  return authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice("bearer ".length).trim() : undefined;
+}
 
-  if (!expectedToken || presentedToken !== expectedToken) {
-    return new Response("Unauthorized", { status: 401 });
+/** Legacy shared-secret check (ASFDK_API_TOKEN). Fails closed when the secret is unset. */
+async function staticTokenMatches(token: string | undefined, env: WorkerEnv): Promise<boolean> {
+  const expected = env.ASFDK_API_TOKEN;
+  return Boolean(expected && token && (await secretsMatch(token, expected)));
+}
+
+async function getMcpHarness(env: WorkerEnv): Promise<AsfdkHarness> {
+  if (!mcpHarnessPromise) {
+    mcpHarnessPromise = (async () => {
+      // Prefer KV-stored content (updatable without redeploy); fall back to secrets.
+      const [kvToi, kvOtoi] = await Promise.all([env.GOVERNANCE.get("toi"), env.GOVERNANCE.get("otoi")]);
+      const harness = new AsfdkHarness({
+        toiContent: kvToi ?? env.ASFDK_TOI_CONTENT,
+        otoiContent: kvOtoi ?? env.ASFDK_OTOI_CONTENT,
+      });
+      await harness.start();
+      return harness;
+    })();
   }
 
-  return presentedToken;
+  return mcpHarnessPromise;
 }
 
-/** Resolve governance content: prefer KV-stored content (updatable without redeploy); fall back to secrets. */
-async function resolveGovernanceContent(
-  env: Env,
-): Promise<{ toi: string | undefined; otoi: string | undefined }> {
-  const extEnv = env as Env & { ASFDK_TOI_CONTENT?: string; ASFDK_OTOI_CONTENT?: string };
-  const [kvToi, kvOtoi] = await Promise.all([
-    (env as Env & { GOVERNANCE: KVNamespace }).GOVERNANCE.get("toi"),
-    (env as Env & { GOVERNANCE: KVNamespace }).GOVERNANCE.get("otoi"),
-  ]);
-  return { toi: kvToi ?? extEnv.ASFDK_TOI_CONTENT, otoi: kvOtoi ?? extEnv.ASFDK_OTOI_CONTENT };
-}
-
-async function buildMcpHarness(
-  env: Env,
-  resolvedContent?: { toi: string | undefined; otoi: string | undefined },
-): Promise<AsfdkHarness> {
-  const build = (async () => {
-    const content = resolvedContent ?? (await resolveGovernanceContent(env));
-    const harness = new AsfdkHarness({
-      toiContent: content.toi,
-      otoiContent: content.otoi,
-    });
-    await harness.start();
-    return { harness, content };
-  })();
-  const entry: HarnessCacheEntry = { promise: build.then((b) => b.harness), builtAt: Date.now() };
-  void build
-    .then((b) => {
-      entry.content = b.content;
-    })
-    .catch(() => {
-      // Do not strand a failed build in the cache; the next request retries.
-      if (mcpHarnessCache === entry) mcpHarnessCache = undefined;
-    });
-  mcpHarnessCache = entry;
-  return entry.promise;
-}
-
-async function getMcpHarness(env: Env): Promise<AsfdkHarness> {
-  const cached = mcpHarnessCache;
-  if (cached) {
-    if (Date.now() - cached.builtAt < HARNESS_REVALIDATION_INTERVAL_MS) {
-      return cached.promise;
-    }
-    if (cached.content) {
-      if (!cached.revalidation) {
-        const revalidation = (async () => {
-          try {
-            // Every request awaiting this expired entry shares one KV refresh and,
-            // when needed, one replacement build from the content just read.
-            const fresh = await resolveGovernanceContent(env).catch(() => undefined);
-            if (fresh && fresh.toi === cached.content?.toi && fresh.otoi === cached.content?.otoi) {
-              cached.builtAt = Date.now();
-              return cached.promise;
-            }
-            return buildMcpHarness(env, fresh);
-          } finally {
-            // Success clears the expired-entry marker; failure leaves the next
-            // request free to retry instead of awaiting a rejected promise forever.
-            cached.revalidation = undefined;
-          }
-        })();
-        cached.revalidation = revalidation;
-      }
-      return cached.revalidation;
-    }
-  }
-
-  return buildMcpHarness(env);
+/** The single A2A hub instance (THREAD-020). RPC only; never routed. */
+function a2aHub(env: WorkerEnv): DurableObjectStub<A2AHub> {
+  return (env.A2A_HUB as DurableObjectNamespace<A2AHub>).getByName(A2A_HUB_INSTANCE);
 }
 
 /**
- * Build the D1/KV store for the OTOI "Propose & Approve" workflow
- * (NLT-HND-2026-003). GOVERNANCE KV ("otoi" key) holds the active charter;
- * D1 `toi_otoi_registry` (binding: DB) is the staging queue + audit ledger.
+ * Issued cards and the hub live in the A2AHub Durable Object on the Worker.
+ * The adapter lists each method so only these RPC calls are reachable from
+ * the MCP tools.
  */
-function otoiUpdateStore(env: Env): OtoiUpdateStore {
-  const withSecrets = env as Env & { ASFDK_OTOI_CONTENT?: string };
+function hubBackend(env: WorkerEnv): HubBackend {
+  const hub = a2aHub(env);
   return {
-    db: env.DB,
-    kv: env.GOVERNANCE,
-    fallbackOtoi: withSecrets.ASFDK_OTOI_CONTENT,
+    issueOrEditCard: (caller, agentName, changes) => hub.issueOrEditCard(caller, agentName, changes),
+    register: (caller, agentName) => hub.register(caller, agentName),
+    deregister: (caller, agentName) => hub.deregister(caller, agentName),
+    listAgents: (caller, agentName) => hub.listAgents(caller, agentName),
+    getAgent: (caller, agentName, target) => hub.getAgent(caller, agentName, target),
+    sendMessage: (caller, agentName, input) => hub.sendMessage(caller, agentName, input),
+    inbox: (caller, agentName, limit) => hub.inbox(caller, agentName, limit),
+    status: (caller, agentName) => hub.status(caller, agentName),
   };
-}
-
-/** Drop the memoized harness so future requests in this isolate re-read the charter after a commit. */
-function invalidateMcpHarnessCache(): void {
-  mcpHarnessCache = undefined;
-}
-
-const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
-
-function json(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body, null, 2), { status, headers: JSON_HEADERS });
-}
-
-async function readBodyJson(request: Request): Promise<Record<string, unknown>> {
-  try {
-    const body: unknown = await request.json();
-    return body && typeof body === "object" && !Array.isArray(body)
-      ? (body as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-/**
- * Human-gated OTOI proposal endpoints — behind the same bearer-token gate as /mcp.
- * Approval/rejection require the human-held API token AND the explicit
- * "[Approve]"/"[Reject]" confirmation string (ADR-001 Decision R8).
- */
-async function handleOtoiProposals(request: Request, env: Env): Promise<Response> {
-  const url = new URL(request.url);
-  const segments = url.pathname
-    .slice("/governance/otoi/proposals".length)
-    .split("/")
-    .filter(Boolean);
-  const method = request.method.toUpperCase();
-  const store = otoiUpdateStore(env);
-  const proposalId = segments.length > 0 ? segments[0] : null;
-
-  try {
-    // Collection: GET lists staged proposals. Staging happens via the MCP tool only.
-    if (segments.length === 0) {
-      if (method !== "GET") {
-        return json(405, {
-          error: "Proposals are staged via the asfdk_propose_otoi_update MCP tool. Use GET to list staged proposals.",
-        });
-      }
-      const proposals = await listOtoiUpdates(store, 50);
-      return json(200, { proposals });
-    }
-
-    // Item status: GET /governance/otoi/proposals/{id}
-    if (segments.length === 1 && method === "GET") {
-      const id = segments[0];
-      if (id === undefined) return json(404, { error: "Proposal not found." });
-      const proposal = await getOtoiUpdateStatus(store, id);
-      return proposal ? json(200, { proposal }) : json(404, { error: "Proposal not found." });
-    }
-
-    // Human gate: POST /governance/otoi/proposals/{id}/approve|reject
-    if (
-      segments.length === 2 &&
-      method === "POST" &&
-      (segments[1] === "approve" || segments[1] === "reject")
-    ) {
-      const decision = segments[1] === "approve" ? "approve" : "reject";
-      const body = await readBodyJson(request);
-      const confirmation = typeof body.confirmation === "string" ? body.confirmation : "";
-      const id = segments[0];
-      if (id === undefined) return json(404, { error: "Proposal not found." });
-      const decidedBy = typeof body.decided_by === "string" ? body.decided_by : undefined;
-      let result: OtoiDecisionResult;
-      try {
-        result = await decideOtoiUpdate(store, id, decision, confirmation, decidedBy);
-      } catch (error) {
-        if (error instanceof OtoiPublicationFinalizationError) {
-          // KV already changed even though D1 finalization failed. Rebuild from
-          // the published charter and preserve the specific retry error below.
-          invalidateMcpHarnessCache();
-        }
-        throw error;
-      }
-      if (result.status === "committed") {
-        // Charter published to KV — drop the memoized harness so subsequent
-        // requests in this isolate resolve the new charter. Other isolates
-        // converge via the bounded revalidation in getMcpHarness().
-        invalidateMcpHarnessCache();
-      }
-      return json(200, result);
-    }
-
-    return json(404, { error: "Not found." });
-  } catch (error) {
-    // Decision/validation failures leave KV untouched. The finalization error
-    // above explicitly reports the one case where KV published but D1 did not.
-    return json(400, {
-      error: error instanceof Error ? error.message : String(error),
-      proposal_id: proposalId,
-    });
-  }
 }
 
 // Stateless Streamable HTTP requires a fresh server + transport per request;
 // the SDK throws "Stateless transport cannot be reused across requests" otherwise.
 // Only the harness (expensive ASFDK init) is memoized and shared.
-async function handleMcpRequest(request: Request, env: Env): Promise<Response> {
-  const server = createMcpServer(await getMcpHarness(env), {
-    // OtoiProposalResult is an interface (no implicit index signature), so cast to
-    // the Record shape the shared MCP registration expects for structured output.
-    proposeOtoiUpdate: (input) =>
-      proposeOtoiUpdate(otoiUpdateStore(env), input).then(
-        (result) => result as unknown as Record<string, unknown>,
-      ),
-  });
+async function handleMcpRequest(request: Request, env: WorkerEnv, props: McpAuthProps | undefined): Promise<Response> {
+  const [harness, skillBundle] = await Promise.all([
+    getMcpHarness(env),
+    env.GOVERNANCE.get("mcp-skills", "json").catch(() => {
+      console.warn("Unable to load the ASFDK MCP skill bundle");
+      return null;
+    }),
+  ]);
+  const hub = hubBackend(env);
+  const server = createMcpServer(harness, skillBundle, { surface: "worker", cards: hub, hub });
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
   });
@@ -256,30 +106,103 @@ async function handleMcpRequest(request: Request, env: Env): Promise<Response> {
   // still being produced after this returns. Closing would abort the stream and
   // truncate the body. The per-request server/transport are GC'd once the
   // response completes.
-  return transport.handleRequest(request);
+  // The grant props reach tool handlers as `extra.authInfo.extra.props`; that is
+  // where the caller's agentId comes from. The bearer token itself is not passed on.
+  return transport.handleRequest(request, {
+    authInfo: { token: "[redacted]", clientId: "", scopes: [], extra: { props } },
+  });
+}
+
+/**
+ * /mcp — reached only with a valid OAuth access token (or the legacy static
+ * token). The caller's identity is in `ctx.props` as {@link McpAuthProps}.
+ */
+const mcpApiHandler = {
+  fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext & { props?: unknown }) {
+    return handleMcpRequest(request, env, ctx.props as McpAuthProps | undefined);
+  },
+};
+
+/**
+ * `routeAgentRequest` routes to every Durable Object binding in the env it is
+ * given, by kebab-cased binding name. Hand it an env without the A2A hub so
+ * the hub stays reachable only through the MCP tools (design PR #43 §6.3).
+ */
+const agentRoutingEnvs = new WeakMap<object, WorkerEnv>();
+function agentRoutingEnv(env: WorkerEnv): WorkerEnv {
+  let routed = agentRoutingEnvs.get(env);
+  if (!routed) {
+    const { A2A_HUB: _hub, ...rest } = env;
+    routed = rest as WorkerEnv;
+    agentRoutingEnvs.set(env, routed);
+  }
+  return routed;
+}
+
+/** Everything outside /mcp: the OAuth sign-in pages, then the agent routes. */
+const defaultHandler = {
+  async fetch(request: Request, env: WorkerEnv) {
+    const { pathname } = new URL(request.url);
+    const oauthEnv = env as unknown as OAuthHandlerEnv;
+    if (pathname === AUTHORIZE_PATH) return handleAuthorize(request, oauthEnv);
+    if (pathname === CALLBACK_PATH) {
+      return handleCallback(request, oauthEnv, {
+        issueAgentId: (platform) => a2aHub(env).reserveAgentId(platform),
+      });
+    }
+
+    // The Think agent routes keep the shared-secret gate they had before OAuth.
+    if (!(await staticTokenMatches(readBearerToken(request), env))) {
+      return new Response("Unauthorized", { status: 401 });
+    }
+    return (await routeAgentRequest(request, agentRoutingEnv(env))) ?? new Response("Not found", { status: 404 });
+  },
+} satisfies ExportedHandler<WorkerEnv>;
+
+/**
+ * One provider per origin, because the RFC 9728 resource identifier (and token
+ * audience) is the absolute /mcp URL. This keeps workers.dev, preview URLs, a
+ * custom domain, and `wrangler dev` on localhost working without extra config;
+ * tokens issued on one origin are not accepted on another.
+ */
+const providers = new Map<string, OAuthProvider<WorkerEnv>>();
+
+function getOAuthProvider(origin: string): OAuthProvider<WorkerEnv> {
+  let provider = providers.get(origin);
+  if (!provider) {
+    const resource = `${origin}${MCP_PATH}`;
+    provider = new OAuthProvider<WorkerEnv>({
+      apiRoute: MCP_PATH,
+      apiHandler: mcpApiHandler,
+      defaultHandler,
+      authorizeEndpoint: AUTHORIZE_PATH,
+      tokenEndpoint: TOKEN_PATH,
+      // RFC 7591 Dynamic Client Registration for clients without CIMD support.
+      clientRegistrationEndpoint: REGISTER_PATH,
+      // Client ID Metadata Documents (MCP 2026-07-28). Needs the
+      // global_fetch_strictly_public compatibility flag in wrangler.jsonc.
+      clientIdMetadataDocumentEnabled: true,
+      refreshTokenTTL: MCP_REFRESH_TOKEN_TTL_SECONDS,
+      resourceMetadata: {
+        resource,
+        resource_name: "ASFDK Harness MCP",
+      },
+      // Transitional: existing clients configured with ASFDK_API_TOKEN keep
+      // working on /mcp. Delete that secret to make /mcp OAuth-only (note it
+      // also gates /agents/*).
+      resolveExternalToken: async ({ token, env }) => {
+        if (!(await staticTokenMatches(token, env))) return null;
+        const props: McpAuthProps = { sub: "asfdk-api-token", authMethod: "static-token" };
+        return { props, audience: resource };
+      },
+    });
+    providers.set(origin, provider);
+  }
+  return provider;
 }
 
 export default {
-  async fetch(request: Request, env: Env) {
-    const authorized = authorizeRequest(request, env);
-    if (authorized instanceof Response) {
-      return authorized;
-    }
-
-    const url = new URL(request.url);
-    if (url.pathname === MCP_PATH) {
-      return handleMcpRequest(request, env);
-    }
-    if (
-      url.pathname === "/governance/otoi/proposals" ||
-      url.pathname.startsWith("/governance/otoi/proposals/")
-    ) {
-      return handleOtoiProposals(request, env);
-    }
-
-    return (
-      (await routeAgentRequest(request, env)) ??
-      new Response("Not found", { status: 404 })
-    );
+  fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext) {
+    return getOAuthProvider(new URL(request.url).origin).fetch(request, env, ctx);
   },
-} satisfies ExportedHandler<Env>;
+} satisfies ExportedHandler<WorkerEnv>;

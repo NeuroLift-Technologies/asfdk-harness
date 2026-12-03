@@ -148,6 +148,9 @@ vite.config.ts.timestamp-*
 # Hub persistence file (local runtime data)
 .asfdk-hub-state.json
 
+# Generated Windows service launchers (scripts/services.mjs apply)
+scripts/.svc/
+
 # Personal TOI files
 .toi
 .toi.backup-*
@@ -170,3 +173,6 @@ agents/**/*.js.map
 
 # Zed extension build output
 zed-extension/target/
+
+# Claude Code worktrees (local only; a committed gitlink here breaks Workers Builds clones)
+.claude/worktrees/

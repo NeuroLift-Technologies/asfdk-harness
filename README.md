@@ -38,7 +38,9 @@ Then restart or run `/reload` in Pi.
 ## Development
 
 ```bash
-npm run check
+npm ci
+npm run cf:typegen
+npm test
 npm run build
 npm run harness -- "What files are in this repo?"
 ```
@@ -102,7 +104,33 @@ It listens on `http://127.0.0.1:8788/mcp` by default. Override `MCP_HTTP_HOST`, 
 
 ### Cloudflare Worker MCP
 
-The Cloudflare Worker now also serves `/mcp` behind the same bearer token gate as the agent route. After deploy, the MCP URL is the Worker origin plus `/mcp`.
+The Cloudflare Worker also serves `/mcp`. After deploy, the MCP URL is the Worker origin plus `/mcp`.
+
+`/mcp` is protected by **OAuth 2.1** (`@cloudflare/workers-oauth-provider`), and people sign in through **Cloudflare Access**. MCP clients find the sign-in flow on their own: give them the URL with no `Authorization` header. Setup, the Zero Trust steps and required secrets are in [docs/mcp-oauth-cloudflare-access.md](docs/mcp-oauth-cloudflare-access.md). The older `ASFDK_API_TOKEN` bearer token is still accepted on `/mcp` while existing clients move over.
+
+The Worker can expose the ASFDK plugin skills through the read-only
+`asfdk_skills` tool. Call it without arguments for the catalog, then pass a
+catalog `path` to read a skill or reference.
+
+To enable it, provision `mcp-skills` in the Worker's `GOVERNANCE` KV namespace
+as a JSON object mapping these paths (relative to the plugin's `skills/`
+directory) to their Markdown text:
+
+- `asfdk-governance/SKILL.md`
+- `nlt-document-governance/SKILL.md`
+- `nlt-document-governance/nlt-document-governance-templates.md`
+- `nlt-learn/SKILL.md`
+- `nlt-learn/nlt-learn-references.md`
+- `personal-toi/SKILL.md`
+- `solidarity-framework/SKILL.md`
+- `solidarity-framework/solidarity-framework-reference.md`
+
+Review the Markdown and confirm that the existing OAuth and legacy bearer-token
+audiences can see it before provisioning. Keep the bundle out of version control.
+The personal TOI catalog entry points to the private plugin's signed
+`skills/personal-toi/approved-personal.toi`. That reference is for client-side
+lookup. It does not load the signed document into the Worker or verify its
+signature. An absent, incomplete, or invalid bundle leaves the tool unavailable.
 
 #### Verify the endpoint
 
@@ -113,7 +141,7 @@ export ASFDK_TOKEN="cfat_...your_token..."
 curl -sS -X POST https://<your-worker-origin>/mcp -H "Authorization: Bearer $ASFDK_TOKEN" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"diag","version":"0.0.0"}}}'
 ```
 
-A healthy server returns HTTP 200 and an SSE event containing `"serverInfo":{"name":"asfdk-harness",...}`. A missing/invalid token returns `401 Unauthorized`.
+A healthy server returns HTTP 200 and an SSE event containing `"serverInfo":{"name":"asfdk-harness",...}`. A missing/invalid token returns `401 Unauthorized` with a `WWW-Authenticate` header pointing MCP clients at the OAuth metadata.
 
 ## Environment
 

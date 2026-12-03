@@ -17,8 +17,13 @@ import {
   type GovernanceProtocolSnapshot,
   type PromptMode,
 } from "./protocols.js";
-import { createA2AAgentCard, type A2AAgentCard } from "./a2a.js";
-import { redactAbsolutePath, redactPathsInText } from "./redact.js";
+import {
+  createA2AAgentCard,
+  createIssuedA2AAgentCard,
+  type A2AAgentCard,
+  type IssuedA2AAgentCard,
+} from "./a2a.js";
+import type { StoredCard } from "./a2a-cards.js";
 import { loadAsfdk } from "./asfdk-runtime.js";
 
 // Re-export the shared provenance surface so tools.ts / mcp-server.ts / tests
@@ -235,10 +240,71 @@ export class AsfdkHarness {
       agentName: "ASFDK Harness",
       url: this.a2aUrl,
       includeSensitiveGovernanceTools: canExposeSensitiveGovernanceTools(this.mode),
-      // Same rule as status()/protocolSnapshot(): absolute local paths are only
-      // exposed in development mode; every other mode emits [REDACTED_PATH].
-      exposePaths: this.mode === FoundationMode.DEVELOPMENT,
     });
+  }
+
+  /**
+   * The card issued to a connected agent (THREAD-020): identity from the
+   * authorization, details from the agent, governance posture from the current
+   * TOI/OTOI. `harness.a2aAgentCard()` stays pinned to the harness for Pi.
+   */
+  async issueAgentCard(
+    stored: StoredCard,
+    options: { cwd?: string; governedHubMessaging?: boolean } = {},
+  ): Promise<IssuedA2AAgentCard> {
+    // Re-read the charter on every issuance (force), so an edited .toi/.otoi
+    // reaches existing cards on their next read. Inline content (the Worker's
+    // KV/secret charter) is whatever this harness was constructed with.
+    return createIssuedA2AAgentCard(await this.protocolContext(options.cwd, true), {
+      agentId: stored.agentId,
+      agentName: stored.agentName,
+      ...stored.fields,
+      redactDiagnostic: (diagnostic) => this.redactPathInString(diagnostic),
+      governedHubMessaging: options.governedHubMessaging ?? false,
+      issuance: {
+        issuer: "asfdk-harness",
+        surface: stored.surface,
+        issuedAt: stored.issuedAt,
+        authorization: { agentId: stored.agentId, platform: stored.platform, authMethod: stored.authMethod },
+        observedClient: stored.observedClient,
+        verified: ["agentId"],
+        observed: ["observedClient"],
+        declared: [...stored.declared],
+        revision: stored.revision,
+        updatedAt: stored.updatedAt,
+      },
+    });
+  }
+
+  /**
+   * Generate a sanitized A2A Agent Card for remote MCP clients.
+   * Redacts filesystem paths (cwd, toiPath, otoiPath, diagnostics) unless in DEVELOPMENT mode.
+   * This is the safe version for exposure via MCP to untrusted clients.
+   */
+  async a2aAgentCardSanitized(cwd?: string): Promise<A2AAgentCard> {
+    const card = await this.a2aAgentCard(cwd);
+    if (this.mode === FoundationMode.DEVELOPMENT) {
+      return card;
+    }
+    // Create a deep copy with redacted paths
+    const sanitized: A2AAgentCard = {
+      ...card,
+      governance: {
+        ...card.governance,
+        toiPath: this.redactPath(card.governance.toiPath),
+        otoiPath: this.redactPath(card.governance.otoiPath),
+        // Keep other governance fields (author, privacy, agency, guardrails, authority, otoi)
+        // as they don't contain filesystem paths
+      },
+      metadata: {
+        ...card.metadata,
+        cwd: this.redactPath(card.metadata.cwd),
+        diagnostics: card.metadata.diagnostics.map((d) =>
+          typeof d === "string" ? this.redactPathInString(d) : d,
+        ),
+      },
+    };
+    return sanitized;
   }
 
   async foundation(): Promise<NeuroLiftFoundation> {
@@ -279,9 +345,16 @@ export class AsfdkHarness {
     // Don't redact in development mode
     if (this.mode === FoundationMode.DEVELOPMENT) return path;
 
-    // Delegate to the shared canonical implementation so every ASFDK surface
-    // (protocol snapshots, A2A Agent Card, tools) uses one redaction format.
-    return typeof path === "string" ? redactAbsolutePath(path) : path;
+    // Check if this looks like an absolute path
+    if (
+      typeof path === "string" &&
+      (path.startsWith("/") ||
+        (path.length > 1 && path[1] === ":" && (path[2] === "\\" || path[2] === "/")))
+    ) {
+      return "[REDACTED_PATH]";
+    }
+
+    return path;
   }
 
   /**
@@ -292,7 +365,39 @@ export class AsfdkHarness {
     // Don't redact in development mode
     if (this.mode === FoundationMode.DEVELOPMENT) return text;
 
-    return redactPathsInText(text);
+    return text
+      .replace(/(^|[\s([{:;,"'])((?:\/[A-Za-z0-9._-]+){2,})(?=$|[\s)\]}:;,"'])/g, "$1[REDACTED_PATH]")
+      .replace(/\b[A-Za-z]:\\[A-Za-z0-9._-]+(?:\\[A-Za-z0-9._-]+)+\b/g, "[REDACTED_PATH]");
+  }
+
+  /**
+   * Generate a sanitized protocol snapshot for remote MCP clients.
+   * Redacts filesystem paths AND limits TOI field exposure unless in DEVELOPMENT mode.
+   * Safe fields exposed: tier, author, ethicalPillars.
+   * Sensitive fields redacted: communication, privacy, agency (full objects).
+   */
+  protocolSnapshotSanitized(cwd?: string): Promise<GovernanceProtocolSnapshot> {
+    return (async () => {
+      const snapshot = await this.protocolSnapshot(cwd);
+      if (this.mode === FoundationMode.DEVELOPMENT) {
+        return snapshot;
+      }
+      // Create a sanitized copy
+      const sanitized = this.redactProtocolPaths(snapshot);
+      // Redact sensitive TOI fields
+      if (sanitized.toi) {
+        sanitized.toi = {
+          tier: sanitized.toi.tier,
+          author: sanitized.toi.author,
+          ethicalPillars: sanitized.toi.ethicalPillars,
+          // Redact sensitive fields
+          communication: { redacted: "use authorized governance tools" },
+          privacy: { redacted: "use authorized governance tools" },
+          agency: { redacted: "use authorized governance tools" },
+        };
+      }
+      return sanitized;
+    })();
   }
 }
 
