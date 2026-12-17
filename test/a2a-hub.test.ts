@@ -235,16 +235,26 @@ test("retention: undelivered messages and lineage drop after 24 hours", { skip }
   assert.ok(store.sendMessage(callerC, C.agentName, { to: B, type: "message", payload: "fresh" }, release([C, B])).ok);
 });
 
-test("retention: a registration drops after 24 hours without hub activity; any call renews it", { skip }, () => {
+test("retention: a registration stays registered while idle, until the agent deregisters", { skip }, () => {
   const { store, clock } = hubWith();
-  clock.advance(HUB_RETENTION_MS - 1000);
-  assert.ok(store.listAgents(callerA, A.agentName).ok, "A renews by using the hub");
-  clock.advance(2000);
+  assert.equal(store.nextExpiry(), null, "registrations schedule no expiry");
+  clock.advance(HUB_RETENTION_MS * 30);
+  store.purgeExpired();
   const listed = store.listAgents(callerA, A.agentName);
   assert.ok(listed.ok);
-  assert.deepEqual(listed.value.map((a) => a.name), [A.agentName], "idle B and C dropped; A kept");
-  const card = store.readCard(B.agentId, B.agentName);
-  assert.ok(card, "the issued card itself remains; only the registration dropped");
+  assert.deepEqual(
+    listed.value.map((a) => a.name).sort(),
+    [A.agentName, B.agentName, C.agentName].sort(),
+    "idle B and C are still registered after 30 days",
+  );
+  // Idle agents can still be messaged and still read their inbox.
+  assert.ok(store.sendMessage(callerA, A.agentName, { to: B, type: "message", payload: "still here?" }, release([A, B])).ok);
+  const inbox = store.inbox(callerB, B.agentName);
+  assert.ok(inbox.ok && inbox.value.length === 1);
+  // Only deregistering removes the registration.
+  assert.ok(store.deregister(callerB, B.agentName).ok);
+  const after = store.listAgents(callerA, A.agentName);
+  assert.ok(after.ok && !after.value.some((a) => a.id === B.agentId));
 });
 
 // ---------------------------------------------------------------------------
@@ -418,10 +428,12 @@ test("hub: lineage follows the connection — a new agentName cannot launder rec
   assert.ok(store.sendMessage(callerB, alias.agentName, { to: D, type: "message", payload: "ok" }, both).ok);
 });
 
-test("hub: asfdk_hub_status renews the caller's registration (Codex P2)", { skip }, () => {
+test("hub: asfdk_hub_status updates lastSeen and leaves the registration in place (Codex P2)", { skip }, () => {
   const { store, clock } = hubWith();
   clock.advance(HUB_RETENTION_MS - 1000);
-  assert.ok(store.status(callerB, B.agentName, EMPTY_RELEASE_POLICY).ok, "B only polls status");
+  const status = store.status(callerB, B.agentName, EMPTY_RELEASE_POLICY);
+  assert.ok(status.ok, "B only polls status");
+  assert.equal(status.value.retention.registrations, "until-deregistered");
   clock.advance(2000);
   const listed = store.listAgents(callerB, B.agentName);
   assert.ok(listed.ok, "B is still registered");

@@ -1116,7 +1116,7 @@ Takes only your agentName: the hub lists the card the server issued you (issuing
 with defaults first if needed). It does not accept a card object; edit your card with
 asfdk_a2a_agent_card and the hub always shows its current revision.
 
-A registration is dropped after 24 hours without hub activity; any hub call renews it.`,
+A registration stays until you call asfdk_hub_deregister; it does not expire when idle.`,
         inputSchema: z.object({ agentName: agentNameInput }).strict(),
         annotations: writeAnnotations,
       },
@@ -1124,7 +1124,7 @@ A registration is dropped after 24 hours without hub activity; any hub call rene
         hubCall(extra, agentName, (caller, name) => hub.register(caller, name), async (value) => ({
           registered: true,
           registeredAt: value.registeredAt,
-          expiresAt: value.expiresAt,
+          persistent: true,
           card: await issue(value.card),
         })),
     );
