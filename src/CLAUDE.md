@@ -46,7 +46,7 @@ Three integration surfaces are built here:
 | `governance/` | **Live safety pipeline** — crisis detection (RRT Advocate), OTOI compliance, Sleepwalker session continuity, pipeline orchestration |
 | `authority/` | Contract verification — checks `.toi`/`.otoi` presence, validity, signatures; can trigger soft-halt |
 | `oauth/` | MCP OAuth sign-in for the Worker — consent page, Cloudflare Access OIDC code exchange and ID-token verification (see `docs/mcp-oauth-cloudflare-access.md`); `grant.ts` issues the agent ID into the grant |
-| `hub/` | Worker A2A hub — `A2AHub` Durable Object, SQL store, Composite Synthesis Gate, 24-hour retention (see `docs/a2a-hub-worker.md`) |
+| `hub/` | Worker A2A hub — `A2AHub` Durable Object, SQL store, Composite Synthesis Gate, 24-hour message retention, persistent registrations (see `docs/a2a-hub-worker.md`) |
 
 ---
 

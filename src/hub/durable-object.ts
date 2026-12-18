@@ -45,7 +45,7 @@ export class A2AHub extends DurableObject<Env> implements HubBackend {
     return new Response("Not found", { status: 404 });
   }
 
-  /** Retention: drop what passed the 24-hour baseline, then wait for the next expiry. */
+  /** Retention: drop messages and lineage past the 24-hour baseline, then wait for the next expiry. Registrations persist. */
   override async alarm(): Promise<void> {
     this.#store.purgeExpired();
     await this.#scheduleRetention();

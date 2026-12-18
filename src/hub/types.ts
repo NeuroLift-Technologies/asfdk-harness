@@ -12,10 +12,14 @@ export const HUB_MESSAGE_TYPES = ["task", "message", "event"] as const;
 export type HubMessageType = (typeof HUB_MESSAGE_TYPES)[number];
 
 /**
- * Retention baseline for the hub: registrations and mailboxes hold data for up
- * to 24 hours, then it is dropped. Owner decision of 2026-11-28 (handoff
+ * Retention baseline for the hub: mailboxes and delivery lineage hold data for
+ * up to 24 hours, then it is dropped. Owner decision of 2026-11-28 (handoff
  * NLT-HND-2026-002), overriding ADR-001 O8's NONE purge for the Worker A2A
  * routing layer only. Not Sleepwalker's intervention level `PASSIVE`.
+ *
+ * Registrations are not subject to it: owner decision of 2026-12-17 (Joshua W.
+ * Dorsey, Sr.), a registered card stays registered until its agent calls
+ * `asfdk_hub_deregister`. Idle time no longer drops it.
  */
 export const HUB_RETENTION_MS = 24 * 60 * 60 * 1000;
 export const HUB_RETENTION_BASELINE = "passive-24h";
@@ -42,8 +46,6 @@ export type HubOutcome<T> = { ok: true; value: T } | { ok: false; code: HubError
 export interface HubRegistration {
   card: StoredCard;
   registeredAt: string;
-  /** When the registration auto-drops if the card makes no further hub calls. */
-  expiresAt: string;
 }
 
 export interface HubAgentSummary {
@@ -81,7 +83,7 @@ export interface HubMessageView {
 export interface HubStatus {
   registeredAgents: number;
   pendingMessages: number;
-  retention: { baseline: typeof HUB_RETENTION_BASELINE; mailboxHours: number; registrationIdleHours: number };
+  retention: { baseline: typeof HUB_RETENTION_BASELINE; mailboxHours: number; registrations: "until-deregistered" };
   csg: {
     enforced: true;
     surface: "worker-a2a-hub";

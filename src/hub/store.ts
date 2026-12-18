@@ -7,10 +7,11 @@
  * makes each synchronous method atomic. Holds no email, name, OAuth `sub`,
  * token or IP address.
  *
- * Retention (owner baseline, NLT-HND-2026-002): messages, lineage and idle
- * registrations are dropped 24 hours after they were created or last used.
- * Every method purges expired rows first, so nothing expired is ever returned;
- * the Durable Object's alarm deletes them when the hub is idle.
+ * Retention (owner baseline, NLT-HND-2026-002): messages and lineage are
+ * dropped 24 hours after they were created. Every method purges expired rows
+ * first, so nothing expired is ever returned; the Durable Object's alarm
+ * deletes them when the hub is idle. Registrations persist until the agent
+ * deregisters (owner decision of 2026-12-17); idle time does not drop them.
  */
 
 import {
@@ -231,12 +232,11 @@ export class HubStore {
       value: {
         card: rowToCard(row),
         registeredAt: new Date(row.registered_at!).toISOString(),
-        expiresAt: new Date(now + HUB_RETENTION_MS).toISOString(),
       },
     };
   }
 
-  /** Remove the caller's own registration and drop the messages waiting for it. */
+  /** Remove the caller's own registration and drop the messages waiting for it. The only way a registration ends. */
   deregister(caller: CallerIdentity, agentName: string): HubOutcome<{ removed: boolean; droppedMessages: number }> {
     this.purgeExpired();
     const bound = this.boundCard(caller, agentName);
@@ -420,7 +420,7 @@ export class HubStore {
       value: {
         registeredAgents: count("SELECT COUNT(*) AS count FROM cards WHERE registered_at IS NOT NULL"),
         pendingMessages: count("SELECT COUNT(*) AS count FROM messages WHERE delivered_at IS NULL"),
-        retention: { baseline: HUB_RETENTION_BASELINE, mailboxHours: 24, registrationIdleHours: 24 },
+        retention: { baseline: HUB_RETENTION_BASELINE, mailboxHours: 24, registrations: "until-deregistered" },
         csg: {
           enforced: true,
           surface: "worker-a2a-hub",
@@ -441,21 +441,18 @@ export class HubStore {
   // Retention
   // -------------------------------------------------------------------------
 
-  /** Delete everything past the 24-hour baseline. Returns how many rows went, by kind. */
-  purgeExpired(): { messages: number; lineage: number; registrations: number } {
+  /**
+   * Delete messages and lineage past the 24-hour baseline. Returns how many rows
+   * went, by kind. Registrations are never purged here: they last until the
+   * agent deregisters.
+   */
+  purgeExpired(): { messages: number; lineage: number } {
     const now = this.now();
     const messages = this.sql.exec<{ id: string }>("DELETE FROM messages WHERE expires_at <= ? RETURNING id", now).toArray().length;
     const lineage = this.sql
       .exec<{ holder_agent_id: string }>("DELETE FROM lineage WHERE expires_at <= ? RETURNING holder_agent_id", now)
       .toArray().length;
-    const idle = this.sql
-      .exec<{ agent_id: string; agent_name: string }>(
-        "SELECT agent_id, agent_name FROM cards WHERE registered_at IS NOT NULL AND last_seen <= ?",
-        now - HUB_RETENTION_MS,
-      )
-      .toArray();
-    for (const card of idle) this.dropRegistration({ agentId: card.agent_id, agentName: card.agent_name });
-    return { messages, lineage, registrations: idle.length };
+    return { messages, lineage };
   }
 
   /** The next time something expires, for the Durable Object alarm; null when nothing will. */
@@ -465,9 +462,7 @@ export class HubStore {
         `SELECT MIN(next) AS next FROM (
            SELECT MIN(expires_at) AS next FROM messages
            UNION ALL SELECT MIN(expires_at) FROM lineage
-           UNION ALL SELECT MIN(last_seen) + ? FROM cards WHERE registered_at IS NOT NULL
          )`,
-        HUB_RETENTION_MS,
       )
       .toArray()[0];
     return row?.next ?? null;
