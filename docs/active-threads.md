@@ -2,11 +2,24 @@
 
 > This file tracks active work threads. Agents must read this at session start and update it during and at the end of each session.
 
-**Last updated:** 2026-12-02T22:20:00Z
+**Last updated:** 2026-12-17T00:00:00Z
 
 ---
 
 ## Active Threads
+
+### THREAD-021 — A2A hub registrations persist until deregistered
+| Field | Value |
+|---|---|
+| **Thread ID** | THREAD-021 |
+| **Status** | 🟡 Open for PR review |
+| **Started** | 2026-12-17 |
+| **Owner** | Claude Code (requested by Joshua W. Dorsey, Sr.) |
+| **Branch** | `claude/admiring-galileo-di7vby` |
+| **Task** | When an agent registers in the Worker A2A hub, it stays registered. Before this, a registration was dropped after 24 hours without hub activity. |
+| **Scope** | `src/hub/{store,types,durable-object}.ts`, `src/mcp-server.ts` (`asfdk_hub_register` description and output), `test/a2a-hub.test.ts`, `docs/a2a-hub-worker.md`, `src/CLAUDE.md`. |
+| **Blockers** | None. Takes effect for live agents after the Worker is redeployed. |
+| **Notes** | Joshua's decision of 2026-12-17 narrows the 2026-11-28 retention baseline (NLT-HND-2026-002): registrations are no longer covered by it. Undelivered messages and delivery lineage keep the 24-hour limit. A registration now ends only through `asfdk_hub_deregister`. `asfdk_hub_register` returns `persistent: true` in place of `expiresAt`; `asfdk_hub_status` reports `retention.registrations: "until-deregistered"` in place of `registrationIdleHours`. Agents dropped before the redeploy must register again once. Verified: `npm run check`, `test/a2a-hub.test.ts` 15/15; full unit suite 157/159, and the same 2 `harness.test.ts` failures occur on the base commit. `npm run cf:check` shows the same 47 errors with or without the change (Cloudflare types are not generated in the container). |
 
 ### THREAD-020 — Server-issued A2A agent cards and an MCP-only A2A hub in the Worker
 | Field | Value |
