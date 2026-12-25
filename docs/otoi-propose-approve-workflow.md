@@ -56,8 +56,8 @@ Lets any generative AI assistant propose additions to the OTOI ecosystem (charte
 
 ## Runbook (Joshua — human sign-off required to deploy)
 
-1. `npx wrangler d1 create toi_otoi_registry` → paste the `database_id` into `wrangler.jsonc` (replacing `REPLACE_WITH_TOI_OTOI_REGISTRY_DATABASE_ID`).
-2. `npx wrangler d1 migrations apply toi_otoi_registry --remote` (use `npx wrangler types` afterward to regenerate `worker-configuration.d.ts`).
+1. ~~Create the D1 database and set its `database_id` in `wrangler.jsonc`.~~ Done 2026-12-25: the existing `toi_otoi_registry` database (`13193339-05ba-4225-b9cb-fe9b470c71ca`) is used.
+2. `npx wrangler d1 migrations apply toi_otoi_registry --remote` for each new migration (use `npx wrangler types` afterward to regenerate `worker-configuration.d.ts`). `0001_otoi_update_registry.sql` was applied 2026-12-25 and is recorded in `d1_migrations`.
 3. **Interrupted-lease recovery (only when needed):** first confirm the owning Worker invocation has ended; never clear a lease while its KV put may still be in flight. Inspect with `npx wrangler d1 execute toi_otoi_registry --remote --command "SELECT * FROM otoi_publication_lease"`. After confirming interruption, delete only the stale singleton row (`DELETE FROM otoi_publication_lease WHERE id = 'otoi' AND owner = '<proposal-id>'`). Retry the same approval when its row is `pending` or `approved` with `published_at IS NULL`; if `published_at` is already set, no retry is needed. There is deliberately no automatic lease expiry.
 4. Commit via PR: `[AGENT] feat(governance): OTOI propose & approve workflow (NLT-HND-2026-003/004)`.
 5. `npx wrangler deploy` — only with explicit human sign-off (guardrail).
