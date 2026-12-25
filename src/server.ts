@@ -23,11 +23,13 @@ const TOKEN_PATH = "/token";
 const REGISTER_PATH = "/register";
 
 /**
- * MCP grants live as long as the Cloudflare Access session (168h on the Access
- * application), so removing someone from the Access policy cuts off MCP access
- * within a week at most. Access tokens themselves last 1 hour (library default).
+ * MCP grants last 90 days from sign-in, however often they are refreshed (owner
+ * decision of 2026-12-25; previously 7 days, matching the Access session). The
+ * Access policy is checked only at sign-in, so someone removed from it keeps MCP
+ * access for up to 90 days unless their OAUTH_KV grant is deleted. Access tokens
+ * themselves last 1 hour (library default).
  */
-const MCP_REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
+const MCP_REFRESH_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60;
 
 type WorkerEnv = Env & { ASFDK_API_TOKEN?: string; ASFDK_TOI_CONTENT?: string; ASFDK_OTOI_CONTENT?: string };
 

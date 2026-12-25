@@ -97,9 +97,9 @@ Point the client at `https://asfdk-governance-agent.joshdorsey.workers.dev/mcp` 
 The Access policy is checked **only when someone signs in** through `/authorize`. After that:
 
 - Access tokens last 1 hour. The client refreshes them from the stored grant without going back to Access.
-- A grant lasts **7 days from sign-in**, however often it is refreshed. That matches the Access application's 168h session. When it ends, the client asks the person to sign in again, and the policy is checked again.
+- A grant lasts **90 days from sign-in**, however often it is refreshed (owner decision of 2026-12-25; previously 7 days, matching the Access application's 168h session). Grants made before that change was deployed keep their 7-day limit until the next sign-in. When a grant ends, the client asks the person to sign in again, and the policy is checked again.
 
-So **someone removed from the Access policy keeps MCP access until their grant expires**, up to 7 days after their last sign-in. To cut them off sooner, delete their keys in the `OAUTH_KV` namespace:
+So **someone removed from the Access policy keeps MCP access until their grant expires**, up to 90 days after their last sign-in. **When you remove someone, also** delete their keys in the `OAUTH_KV` namespace:
 
 - `grant:<user-id>:…`
 - `token:<user-id>:…`
